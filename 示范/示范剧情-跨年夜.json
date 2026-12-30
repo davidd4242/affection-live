@@ -1,0 +1,322 @@
+{
+ "format": "affection-timeline",
+ "version": 3,
+ "kind": "project",
+ "title": "跨年夜",
+ "start": 20,
+ "cards": [
+  {
+   "id": "q1",
+   "kind": "ask",
+   "when": "rise",
+   "value": 25,
+   "x": 0,
+   "y": 210,
+   "title": "跨年夜怎么过？",
+   "note": "",
+   "options": [
+    {
+     "text": "在家煮火锅",
+     "delta": 5
+    },
+    {
+     "text": "出门看烟花",
+     "delta": 5
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "q2a",
+   "kind": "ask",
+   "when": "rise",
+   "value": 45,
+   "x": 0,
+   "y": 50,
+   "title": "最后一块肉给谁？",
+   "note": "拿起筷子",
+   "options": [
+    {
+     "text": "给你",
+     "delta": 8
+    },
+    {
+     "text": "我先吃了",
+     "delta": -6
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "q2b",
+   "kind": "ask",
+   "when": "rise",
+   "value": 45,
+   "x": 0,
+   "y": 370,
+   "title": "外面好冷怎么办？",
+   "note": "换上外套",
+   "options": [
+    {
+     "text": "围巾给你",
+     "delta": 8
+    },
+    {
+     "text": "跑起来就不冷",
+     "delta": -4
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "q3",
+   "kind": "ask",
+   "when": "rise",
+   "value": 65,
+   "x": 0,
+   "y": 210,
+   "title": "零点前，许个愿？",
+   "note": "放烟花音效",
+   "options": [
+    {
+     "text": "明年也在一起",
+     "delta": 10
+    },
+    {
+     "text": "先不告诉你",
+     "delta": -5
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "q4",
+   "kind": "ask",
+   "when": "rise",
+   "value": 85,
+   "x": 0,
+   "y": 130,
+   "title": "倒计时，要说吗？",
+   "note": "音乐停一下",
+   "options": [
+    {
+     "text": "现在就说",
+     "delta": 10
+    },
+    {
+     "text": "明年再说",
+     "delta": -8
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "low",
+   "kind": "ask",
+   "when": "fall",
+   "value": 12,
+   "x": 0,
+   "y": 470,
+   "title": "是不是说错话了？",
+   "note": "换难过的表情",
+   "options": [
+    {
+     "text": "马上道歉",
+     "delta": 12
+    },
+    {
+     "text": "装作没事",
+     "delta": -4
+    }
+   ],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "good",
+   "kind": "end",
+   "when": "now",
+   "value": 0,
+   "x": 1290,
+   "y": 60,
+   "title": "新年，和你一起",
+   "note": "放片尾曲",
+   "options": [],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "ok",
+   "kind": "end",
+   "when": "now",
+   "value": 0,
+   "x": 1290,
+   "y": 230,
+   "title": "明年见",
+   "note": "",
+   "options": [],
+   "again": false,
+   "seconds": 0
+  },
+  {
+   "id": "bad",
+   "kind": "end",
+   "when": "now",
+   "value": 0,
+   "x": 1290,
+   "y": 480,
+   "title": "今晚先回家",
+   "note": "",
+   "options": [],
+   "again": false,
+   "seconds": 0
+  }
+ ],
+ "wires": [
+  {
+   "id": "w1",
+   "from": "q1",
+   "option": 0,
+   "to": "q2a"
+  },
+  {
+   "id": "w2",
+   "from": "q1",
+   "option": 1,
+   "to": "q2b"
+  },
+  {
+   "id": "w3",
+   "from": "q2a",
+   "option": 0,
+   "to": "q3"
+  },
+  {
+   "id": "w4",
+   "from": "q2a",
+   "option": 1,
+   "to": "q3"
+  },
+  {
+   "id": "w5",
+   "from": "q2b",
+   "option": 0,
+   "to": "q3"
+  },
+  {
+   "id": "w6",
+   "from": "q2b",
+   "option": 1,
+   "to": "q3"
+  },
+  {
+   "id": "w7",
+   "from": "q3",
+   "option": 0,
+   "to": "q4"
+  },
+  {
+   "id": "w8",
+   "from": "q3",
+   "option": 1,
+   "to": "ok"
+  },
+  {
+   "id": "w9",
+   "from": "q4",
+   "option": 0,
+   "to": "good"
+  },
+  {
+   "id": "w10",
+   "from": "q4",
+   "option": 1,
+   "to": "ok"
+  },
+  {
+   "id": "w11",
+   "from": "low",
+   "option": 1,
+   "to": "bad"
+  }
+ ],
+ "vote": {
+  "danmaku": true,
+  "seconds": 30,
+  "once": true,
+  "grace": 8,
+  "tie": 15,
+  "floor": 20
+ },
+ "gift": {
+  "votes": true,
+  "aff": true,
+  "table": [
+   {
+    "id": "31036",
+    "name": "小花花",
+    "icon": "",
+    "price": 1,
+    "votes": 1,
+    "aff": 0
+   },
+   {
+    "id": "35534",
+    "name": "打call",
+    "icon": "",
+    "price": 2,
+    "votes": 2,
+    "aff": 0
+   },
+   {
+    "id": "35520",
+    "name": "比心",
+    "icon": "",
+    "price": 10,
+    "votes": 10,
+    "aff": 1
+   },
+   {
+    "id": "30606",
+    "name": "泡泡机",
+    "icon": "",
+    "price": 50,
+    "votes": 50,
+    "aff": 3
+   }
+  ],
+  "other": {
+   "votes": 0,
+   "aff": 0
+  }
+ },
+ "look": {
+  "name": "跨年搭档",
+  "avatar": "",
+  "c1": "#e8505b",
+  "c2": "#3b7cf5",
+  "base": 65,
+  "fill": "up",
+  "layout": "row",
+  "skin": "glass",
+  "bar": "left",
+  "place": "middle",
+  "scale": 100,
+  "showQuestion": true,
+  "showEnd": true,
+  "speed": "normal"
+ },
+ "progress": {
+  "aff": 20,
+  "wait": [],
+  "done": [],
+  "asked2": [],
+  "path": [],
+  "over": ""
+ }
+}

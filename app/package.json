@@ -1,6 +1,6 @@
 {
   "name": "affection-live",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "直播好感度互动软件",
   "main": "dist/main.cjs",
   "scripts": {
@@ -12,24 +12,19 @@
     "win": "node scripts/build.mjs && electron-builder --win"
   },
   "type": "module",
-  "dependencies": {
-    "@fontsource-variable/inter": "6.0.2",
-    "lucide-react": "^1.97.0",
-    "react": "^19.3.1",
-    "react-dom": "^19.3.1",
-    "ws": "^8.23.4"
-  },
   "devDependencies": {
-    "@types/node": "^26.6.12",
-    "@types/react": "^19.3.4",
-    "@types/react-dom": "^19.3.0",
-    "@types/ws": "^8.18.2",
-    "@vitejs/plugin-react": "^6.4.0",
-    "electron": "^45.8.3",
-    "electron-builder": "^26.18.0",
-    "esbuild": "^0.28.2",
-    "typescript": "^7.1.2",
-    "vite": "^8.4.6"
+    "@types/node": "26.6.12",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "@types/ws": "8.18.2",
+    "electron": "45.8.3",
+    "electron-builder": "26.18.0",
+    "esbuild": "0.28.2",
+    "lucide-react": "1.97.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "typescript": "7.1.2",
+    "ws": "8.23.4"
   },
   "productName": "好感度互动",
   "private": true
