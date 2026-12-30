@@ -34,8 +34,8 @@ function scene() {
 }
 
 const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.6C5.2 16 2.6 12.4 2.6 8.7 2.6 5.8 4.8 3.7 7.5 3.7c1.8 0 3.5.9 4.5 2.5 1-1.6 2.7-2.5 4.5-2.5 2.7 0 4.9 2.1 4.9 5 0 3.7-2.6 7.3-9.4 11.9z"/></svg>';
-const opt = (i: number) => `<div class="opt o${i + 1}"><div class="base"></div><div class="tank"><div class="fill"><svg class="wave" viewBox="0 0 1200 28" preserveAspectRatio="none"><path d="M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0V28H0z"/><path class="crest" d="M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0"/></svg></div></div>
-  <div class="txt"><div class="top"><b class="no">${i + 1}</b><span class="cnt"><b>0</b> 票</span></div><strong>${TITLES[i]}</strong><p>发送弹幕 ${i + 1}，投 ${i + 1} 号选项</p></div></div>`;
+const opt = (i: number) => `<div class="opt o${i + 1}"><div class="tank"><div class="fill"><svg class="wave" viewBox="0 0 1200 28" preserveAspectRatio="none"><path d="M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0V28H0z"/><path class="crest" d="M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0"/></svg></div></div>
+  <div class="txt"><div class="top"><b class="no">${i + 1}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong>${TITLES[i]}</strong><p>发送弹幕 ${i + 1}，投 ${i + 1} 号选项</p></div></div>`;
 
 export function Stage({clear}: {clear: boolean}) {
   const host = useRef<HTMLDivElement>(null);

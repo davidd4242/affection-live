@@ -1,112 +1,79 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useState, type ReactNode} from 'react';
 import {createRoot} from 'react-dom/client';
-import {Play, Waypoints, Palette, Plug, FolderOpen, Settings as Cog, Pause, TimerReset, Square, Undo2, Gift as GiftIcon, Plus, Minus, MessageSquare, Image as Img, Grid2x2, Trash2, Sun, Moon, Eye, MousePointerClick} from 'lucide-react';
-import {Theme} from '@astryxdesign/core/theme';
-import {Button} from '@astryxdesign/core/Button';
-import {IconButton} from '@astryxdesign/core/IconButton';
-import {Switch} from '@astryxdesign/core/Switch';
-import {Slider} from '@astryxdesign/core/Slider';
-import {NumberInput} from '@astryxdesign/core/NumberInput';
-import {StatusDot} from '@astryxdesign/core/StatusDot';
-import {SegmentedControl, SegmentedControlItem} from '@astryxdesign/core/SegmentedControl';
-import {round, sharp} from './themes';
-import {Glass} from './glass';
+import {ArrowUp, Check, FolderOpen, Gift as GiftIcon, Grid2x2, Heart, MessageSquare, Moon, Palette, Pause, Play, Plug, Plus, Radio, Settings as Cog, SlidersHorizontal, Square, Sun, Trash2, Undo2, Waypoints, type LucideIcon} from 'lucide-react';
+import {Btn, I, Ico, Num, Range, Row, Seg, Switch, Toasts, toast} from './kit';
 import {Stage} from './stage';
 import {Timeline} from './timeline';
 import {Gallery} from './gallery';
-import {useSim, get, setting, start, pause, more, finish, affect, cue, TITLES, QUESTION, type Gift} from './sim';
+import {affect, chat, finish, get, gift, more, pause, setting, start, TITLES, QUESTION, useSim, cue, type Gift} from './sim';
+import './skins.css'; import './kit.css'; import './app.css'; import './stage.css'; import './timeline.css';
 
-const NAV = [['live', '直播', Play], ['line', '时间线', Waypoints], ['look', '外观', Palette], ['link', '连接', Plug], ['file', '文件', FolderOpen], ['set', '设置', Cog]] as const;
-const READY = ['live', 'line', 'set'];
+type Page = 'live' | 'line' | 'set' | 'parts';
+const NAV: [Page | '', LucideIcon, string][] = [['live', Radio, '直播'], ['line', Waypoints, '时间线'], ['', Palette, '外观'], ['', Plug, '连接'], ['', FolderOpen, '文件'], ['set', Cog, '设置']];
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.ceil(s) % 60).padStart(2, '0')}`;
 
 function Live() {
-  const s = useSim(), [clear, setClear] = useState(false), busy = s.phase !== 'idle', sum = Math.max(s.votes[0] + s.votes[1], 1);
-  const say = {idle: '等好感到 60', ask: '马上开始', vote: s.paused ? '已暂停' : '投票中', count: '统计中', result: `选中 ${s.winner} 号`}[s.phase];
-  return <div className="live">
+  const s = useSim(), [clear, setClear] = useState(false), open = s.phase !== 'idle', sum = Math.max(s.votes[0] + s.votes[1], s.set.floor, 1), voting = s.phase === 'vote';
+  return <div className="live page">
     <div className="col">
-      <section className="screen">
-        <Stage clear={clear}/>
-        <div className="corner"><Glass bend={30}><button id="clear" onClick={() => setClear(!clear)}>{clear ? <Img size={15}/> : <Grid2x2 size={15}/>}{clear ? '看示意画面' : '看透明背景'}</button></Glass></div>
-      </section>
-      <section className="panel mood">
-        <div><h2>好感度</h2><div className="big">{s.aff}</div></div>
-        <div className="steps">{[-10, -5, -1, 1, 5, 10].map(d => <Button key={d} variant="secondary" label={(d > 0 ? '+' : '−') + Math.abs(d)} onClick={() => affect(d)}/>)}</div>
+      <div className="frame"><Stage clear={clear}/><span className="corner"><Ico icon={Grid2x2} label={clear ? '看示意背景' : '看透明背景'} side="down" on={clear} id="clear" onClick={() => setClear(!clear)}/></span></div>
+      <section className="box" aria-label="投票控制" data-open={open}>
+        <header><b>{QUESTION}</b><span className="st">{{idle: '还没开始', ask: '准备', vote: s.paused ? '暂停了' : '投票中', count: '统计中', result: '选好了'}[s.phase]}</span></header>
+        {TITLES.map((t, i) => <button type="button" key={t} className={`vote v${i + 1}${s.phase === 'result' && s.winner === i + 1 ? ' won' : ''}`} disabled={!open || s.phase === 'result'} aria-label={`直接选 ${i + 1} 号：${t}`} onClick={() => finish((i + 1) as 1 | 2)}>
+          <s style={{transform: `scaleX(${open ? s.votes[i] / sum : 0})`}}/><i>{i + 1}</i><span>{t}</span><u>直接选</u><b>{s.votes[i]}</b></button>)}
+        <footer><Ico icon={s.paused ? Play : Pause} label={s.paused ? '继续' : '暂停'} disabled={!voting} on={s.paused && voting} onClick={pause}/><Btn kind="ghost" icon={Plus} disabled={!voting} onClick={more}>15 秒</Btn>
+          <span className="clock"><b>{clock(s.left)}</b>{s.people} 人投票</span>
+          <button type="button" className="round" id="go" aria-label={open ? '结束投票' : '开始投票'} data-tip={open ? '结束' : '开始'} onClick={() => open ? finish() : start()}>{open ? <Square size={12} fill="currentColor" strokeWidth={0}/> : <I of={ArrowUp} size={18}/>}</button></footer>
       </section>
     </div>
-    <div className="col">
-      <section className="panel now">
-        <header><h2>{busy ? QUESTION : '当前投票'}</h2><span className="tag">{say}</span></header>
-        {[0, 1].map(i => <div className={`row o${i + 1}`} key={i}><b>{i + 1}</b><span>{TITLES[i]}</span><em>{busy ? s.votes[i] : 0}</em><i style={{transform: `scaleX(${busy ? s.votes[i] / sum : 0})`}}/></div>)}
-        <div className="clock"><b>{busy ? Math.ceil(s.left) : '—'}</b><span>秒 · {busy ? s.people : 0} 人投票</span></div>
-        <div className="acts">
-          <IconButton label={s.paused ? '继续' : '暂停'} tooltip={s.paused ? '继续' : '暂停'} icon={s.paused ? <Play size={16}/> : <Pause size={16}/>} isDisabled={s.phase !== 'vote'} onClick={pause}/>
-          <IconButton label="加 15 秒" tooltip="加 15 秒" icon={<TimerReset size={16}/>} isDisabled={s.phase !== 'vote'} onClick={more}/>
-          <IconButton label="结束" tooltip="结束" icon={<Square size={14}/>} isDisabled={s.phase !== 'vote'} onClick={() => finish()}/>
-          <Button label="选 1" isDisabled={s.phase !== 'vote'} onClick={() => finish(1)}/><Button label="选 2" isDisabled={s.phase !== 'vote'} onClick={() => finish(2)}/>
-        </div>
-      </section>
-      <section className="panel feed">
-        <header><h2>弹幕和礼物</h2><span className="tag">模拟</span></header>
-        <ul>{s.log.length ? s.log.map(l => <li key={l.id} className={l.gift ? 'g' : ''}>{l.gift ? <GiftIcon size={14}/> : <MessageSquare size={14}/>}<span>{l.who}</span><p>{l.text}</p>
-          {l.side > 0 && <em className={`o${l.side}`}>{l.votes ? `${l.side} 号 +${l.votes}` : '已投过'}</em>}{l.aff > 0 && <em className="h">好感 +{l.aff}</em>}</li>) : <li className="none">投票开始后，这里会一条条显示</li>}</ul>
-      </section>
-    </div>
+    <aside className="rail">
+      <section><h3>好感度</h3><div className="big"><b>{s.aff}</b><small>/ 100</small></div>
+        <div className="gauge"><i style={{transform: `scaleX(${s.aff / 100})`}}/>{[[20, 1], [38, 2], [60, 1]].map(([v, k]) => <u key={v} className={'k' + k} style={{left: v + '%'}}/>)}</div>
+        <div className="nudge">{[-5, -1, 1, 5].map(n => <Btn key={n} sm onClick={() => affect(n)}>{(n > 0 ? '+' : '−') + Math.abs(n)}</Btn>)}</div></section>
+      <section className="grow"><h3>弹幕和礼物<span className="try"><Ico icon={MessageSquare} label="试发弹幕 1" side="down" disabled={!voting} onClick={() => chat(1)}/><Ico icon={GiftIcon} label="试送礼物" side="down" disabled={!voting} onClick={gift}/></span></h3>
+        <ul className="feed">{s.log.slice(0, 24).map(l => <li key={l.id} className={l.gift ? 'g' : ''}><span>{l.who}</span><b>{l.text}</b>{l.votes > 0 && <em className={'v' + l.side}>+{l.votes} 票</em>}{l.votes === 0 && !l.gift && <em>重复</em>}{l.aff !== 0 && <em className="a"><Heart size={11} fill="currentColor" strokeWidth={0}/>{l.aff > 0 ? '+' : '−'}{Math.abs(l.aff)}</em>}</li>)}
+          {!s.log.length && <li className="none">开始投票后，这里会滚动显示</li>}</ul></section>
+    </aside>
   </div>;
 }
 
 function Sets() {
-  useEffect(() => { cue('hide'); cue('one'); return () => cue('hide'); }, []);
-  const {set} = useSim(), gift = (id: string, p: Partial<Gift>) => setting({gifts: set.gifts.map(g => g.id === id ? {...g, ...p} : g)});
-  const seg = (label: string, value: string, items: [string, string][], on: (v: string) => void) => <div className="line"><span>{label}</span><SegmentedControl label={label} size="sm" value={value} onChange={on}>{items.map(([v, l]) => <SegmentedControlItem key={v} value={v} label={l}/>)}</SegmentedControl></div>;
-  const sw = (label: string, k: 'danmaku' | 'onePerson' | 'giftVotes' | 'giftAff') => <div className="line"><span>{label}</span><Switch label={label} isLabelHidden value={set[k]} onChange={v => setting({[k]: v})}/></div>;
-  return <div className="sets">
-    <section className="panel">
-      <header><h2>投票</h2></header>
-      {sw('弹幕投票', 'danmaku')}{sw('每人只算一票', 'onePerson')}
-      {seg('时长', set.length, [['60', '60 秒'], ['120', '2 分钟'], ['own', '自己填']], v => setting({length: v}))}
-      <div className="line"><span>时间到后多收</span><NumberInput label="时间到后多收" isLabelHidden size="sm" value={set.grace} min={0} max={15} units="秒" width={104} onChange={v => setting({grace: v})}/></div>
-      <div className="line"><span>起步票数</span><NumberInput label="起步票数" isLabelHidden size="sm" value={set.floor} min={1} max={500} units="票" width={104} onChange={v => setting({floor: v})}/></div>
-    </section>
-    <section className="panel">
-      <header><h2>选项框</h2></header>
-      {seg('颜色往哪边涨', set.dir, [['up', '从下往上'], ['right', '从左往右']], v => setting({dir: v as 'up'}))}
-      <div className="line"><span>底色浓度</span><Slider label="底色浓度" isLabelHidden value={set.base} min={30} max={90} valueDisplay="text" formatValue={v => v + '%'} width={210} onChange={(v: number) => setting({base: v})}/></div>
-      <div className="mini"><div className="stagewrap"><Stage clear={false}/></div></div>
-    </section>
-    <section className="panel wide">
-      <header><h2>礼物</h2></header>
-      <div className="pair">{sw('礼物加票', 'giftVotes')}{sw('礼物加好感', 'giftAff')}</div>
-      <div className="gifts"><div className="gh"><span>礼物</span><span>票数</span><span>好感</span><span/></div>
-        {set.gifts.map(g => <div className="gr" key={g.id}><span className="gn"><i style={{background: g.tint}}><GiftIcon size={16}/></i><b>{g.name}</b><small>{g.price} 电池</small></span>
-          <NumberInput label={g.name + ' 票数'} isLabelHidden size="sm" value={g.votes} min={0} max={99999} width="100%" isDisabled={!set.giftVotes} onChange={v => gift(g.id, {votes: v})}/>
-          <NumberInput label={g.name + ' 好感'} isLabelHidden size="sm" value={g.aff} min={-100} max={100} width="100%" isDisabled={!set.giftAff} onChange={v => gift(g.id, {aff: v})}/>
-          <IconButton size="sm" variant="ghost" label={'删除 ' + g.name} icon={<Trash2 size={15}/>} isDisabled={set.gifts.length < 2} onClick={() => setting({gifts: set.gifts.filter(x => x.id !== g.id)})}/></div>)}
-        <div><Button size="sm" variant="secondary" label="添加礼物" icon={<Plus size={15}/>} isDisabled={set.gifts.length > 5}
-          onClick={() => setting({gifts: [...set.gifts, {id: 'n' + Date.now(), name: '礼物 ' + String.fromCharCode(65 + set.gifts.length), price: 10, votes: 5, aff: 0, tint: '#58A987'}]})}/></div></div>
-    </section>
+  const {set} = useSim(), put = (id: string, p: Partial<Gift>) => setting({gifts: get().set.gifts.map(g => g.id === id ? {...g, ...p} : g)});
+  useEffect(() => { if (get().phase === 'idle') cue('one'); }, []);
+  return <div className="doc page"><h1>设置</h1>
+    <h2>投票</h2><div className="grp">
+      <Row label="弹幕投票"><Switch label="弹幕投票" on={set.danmaku} set={v => setting({danmaku: v})}/></Row>
+      <Row label="每人只算一票" hint="连发弹幕只算最后一次"><Switch label="每人只算一票" on={set.onePerson} set={v => setting({onePerson: v})}/></Row>
+      <Row label="时长"><Seg label="时长" value={set.length} set={v => setting({length: v})} options={[['60', '60 秒'], ['120', '2 分钟'], ['me', '自己填']]}/></Row>
+      <Row label="时间到后多收" hint="等晚到的弹幕"><Num label="时间到后多收" unit="秒" max={30} value={set.grace} set={v => setting({grace: v})}/></Row>
+      <Row label="起步票数" hint="票少时不会一下涨满"><Num label="起步票数" unit="票" min={1} value={set.floor} set={v => setting({floor: v})}/></Row></div>
+    <h2>选项框</h2><div className="grp split"><div>
+      <Row label="颜色往哪边涨"><Seg label="颜色往哪边涨" value={set.dir} set={v => setting({dir: v})} options={[['up', '往上'], ['right', '往右']]}/></Row>
+      <Row label="底色浓度"><span className="rv"><Range label="底色浓度" min={60} max={70} value={set.base} set={v => setting({base: v})}/><b>{set.base}%</b></span></Row></div><div className="tiny"><Stage clear={false}/></div></div>
+    <h2>礼物</h2><div className="grp">
+      <Row label="礼物加票"><Switch label="礼物加票" on={set.giftVotes} set={v => setting({giftVotes: v})}/></Row>
+      <Row label="礼物加好感"><Switch label="礼物加好感" on={set.giftAff} set={v => setting({giftAff: v})}/></Row>
+      <div className="gh"><span>每送 1 个</span><span>票数</span><span>好感</span></div>
+      {set.gifts.map(g => <div className="gr" key={g.id}><i style={{background: g.tint}}><I of={GiftIcon} size={14}/></i><span>{g.name}<small>{g.price} 电池</small></span><Num label={g.name + '票数'} value={g.votes} set={v => put(g.id, {votes: v})}/><Num label={g.name + '好感'} min={-100} max={100} value={g.aff} set={v => put(g.id, {aff: v})}/>
+        <Ico icon={Trash2} label="删除" bad onClick={() => setting({gifts: set.gifts.filter(x => x.id !== g.id)})}/></div>)}
+      <div className="row2"><Btn icon={Plus} kind="ghost" onClick={() => { setting({gifts: [...set.gifts, {id: String(Date.now()), name: '新礼物', price: 1, votes: 1, aff: 0, tint: '#7c8794'}]}); toast('已添加'); }}>添加礼物</Btn></div></div>
   </div>;
 }
 
 function App() {
-  const {set} = useSim(), [page, setPage] = useState('live'), [bar, setBar] = useState(true);
-  useEffect(() => { document.documentElement.style.colorScheme = set.mode; document.documentElement.dataset.look = set.style; }, [set.mode, set.style]);
-  useEffect(() => { if (page !== 'live') return; const t = setTimeout(() => get().phase === 'idle' && start(), 500); return () => clearTimeout(t); }, []); // 只在第一次打开时自动播放
-  return <Theme theme={set.style === 'round' ? round : sharp} mode={set.mode}>
-    <div className="app" data-look={set.style}>
-      <nav>{NAV.map(([id, l, I], i) => <button key={id} id={'nav-' + id} aria-current={page === id ? 'page' : undefined} disabled={!READY.includes(id)} title={READY.includes(id) ? l : '确认风格后再做'} onClick={() => setPage(id)}>
-        <I size={19} strokeWidth={1.7}/><kbd>[{i + 1}]</kbd><span>{l}</span></button>)}</nav>
-      <main>
-        <div className="topbar"><Glass className="pill"><b>跨年互动</b><span><StatusDot variant="success" label="直播间已连接"/>直播间</span><span><StatusDot variant="success" label="OBS 已连接"/>OBS</span><button id="undo" onClick={() => affect(-1)}><Undo2 size={15}/>退回</button></Glass></div>
-        <div className="page" key={page}>{page === 'live' ? <Live/> : page === 'line' ? <Timeline/> : page === 'parts' ? <Gallery/> : <Sets/>}</div>
-      </main>
-      {bar ? <Glass className="dock" bend={52}>
-        <div className="grp" role="group" aria-label="风格"><button aria-pressed={set.style === 'round'} onClick={() => setting({style: 'round'})}>圆润</button><button aria-pressed={set.style === 'sharp'} onClick={() => setting({style: 'sharp'})}>硬朗</button></div>
-        <button id="mode" aria-label={set.mode === 'dark' ? '换浅色' : '换深色'} title={set.mode === 'dark' ? '换浅色' : '换深色'} onClick={() => setting({mode: set.mode === 'dark' ? 'light' : 'dark'})}>{set.mode === 'dark' ? <Sun size={17}/> : <Moon size={17}/>}</button>
-        <button id="parts" aria-pressed={page === 'parts'} onClick={() => setPage(page === 'parts' ? 'live' : 'parts')}><MousePointerClick size={16}/><span><i>按键和</i>动画</span></button>
-        <button id="again" className="go" onClick={() => { setPage('live'); start(); }}><Play size={15}/><span><i>看一次</i>投票</span></button>
-        <button id="fold" aria-label="收起" title="收起" onClick={() => setBar(false)}><Minus size={17}/></button>
-      </Glass> : <Glass className="dock small"><button id="open" aria-label="展开" title="展开" onClick={() => setBar(true)}><Eye size={17}/></button></Glass>}
-    </div>
-  </Theme>;
+  const {set} = useSim(), [page, setPage] = useState<Page>('live');
+  useEffect(() => { start(); }, []);
+  const skin = (v: 'kimi' | 'oc') => setting({style: v, mode: v === 'kimi' ? 'light' : 'dark'});
+  return <div className="shell" data-skin={set.style} data-mode={set.mode}>
+    <div className="strip"><b>风格预览</b><Seg label="风格" value={set.style} set={skin} options={[['kimi', 'Kimi'], ['oc', 'OpenCode']]}/>
+      <Ico icon={set.mode === 'dark' ? Sun : Moon} id="mode" side="down" label={set.mode === 'dark' ? '浅色' : '深色'} onClick={() => setting({mode: set.mode === 'dark' ? 'light' : 'dark'})}/><span/>
+      <Btn kind="ghost" icon={SlidersHorizontal} id="parts" onClick={() => setPage('parts')}>按键和动画</Btn><Btn kind="primary" icon={Play} id="again" onClick={() => { setPage('live'); start(); }}>看一次投票</Btn></div>
+    <div className="app">
+      <nav aria-label="页面"><div className="me"><i><Heart size={13} fill="currentColor" strokeWidth={0}/></i><b>好感度互动</b></div>
+        {NAV.map(([p, icon, t], i) => <button type="button" key={t} id={p ? 'nav-' + p : undefined} className={p === 'set' ? 'last' : ''} aria-current={p && page === p ? 'page' : undefined} aria-disabled={!p} title={p ? undefined : '定了风格再做'} onClick={() => p && setPage(p)}><I of={icon}/><kbd>[{i + 1}]</kbd><span>{t}</span></button>)}
+        <div className="links"><span><i className="dot ok"/>直播间</span><span><i className="dot ok"/>OBS</span></div></nav>
+      <main key={page} data-page={page}>{page === 'live' ? <Live/> : page === 'line' ? <Timeline/> : page === 'set' ? <Sets/> : <Gallery/>}</main>
+    </div><Toasts/>
+  </div>;
 }
 createRoot(document.getElementById('root')!).render(<App/>);

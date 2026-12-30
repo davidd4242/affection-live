@@ -4,7 +4,7 @@ export type Side = 0 | 1 | 2;
 export type Gift = {id: string; name: string; price: number; votes: number; aff: number; tint: string};
 export type Log = {id: number; who: string; text: string; side: Side; votes: number; aff: number; gift: boolean};
 export type Settings = {
-  style: 'round' | 'sharp'; mode: 'dark' | 'light'; base: number; dir: 'up' | 'right';
+  style: 'kimi' | 'oc'; mode: 'dark' | 'light'; base: number; dir: 'up' | 'right';
   danmaku: boolean; onePerson: boolean; giftVotes: boolean; giftAff: boolean; length: string; grace: number; floor: number; gifts: Gift[];
 };
 export type State = {
@@ -18,7 +18,7 @@ export const LENGTH = 20, GRACE = 2, GAIN = [5, -3], TITLES = ['去看烟花', '
 let s: State = {
   phase: 'idle', left: LENGTH, total: LENGTH, votes: [0, 0], people: 0, aff: 56, winner: 0, paused: false, log: [],
   set: {
-    style: 'round', mode: 'dark', base: 65, dir: 'up', danmaku: true, onePerson: true, giftVotes: true, giftAff: true, length: '60', grace: 8, floor: 20,
+    style: 'kimi', mode: 'light', base: 65, dir: 'up', danmaku: true, onePerson: true, giftVotes: true, giftAff: true, length: '60', grace: 8, floor: 20,
     gifts: [
       {id: 'a', name: '礼物 A', price: 1, votes: 1, aff: 0, tint: '#E8A33D'},
       {id: 'b', name: '礼物 B', price: 52, votes: 10, aff: 1, tint: '#D85C8A'},
@@ -94,6 +94,9 @@ export function start() {
   at(13, () => { say(name(9), 1); give(name(9), 'b', 3); });
   at(15.2, () => give(name(9), 'b', 1));
 }
+export const chat = (side: 1 | 2) => { if (s.phase === 'vote') say(name(60 + ++extra), side); };
+export const gift = () => { if (s.phase === 'vote') { const w = name(60 + ++extra); say(w, 1); give(w, 'b', 1); } };
+let extra = 0;
 export const pause = () => put({paused: !s.paused});
 export const more = () => s.phase === 'vote' && put({left: s.left + 15, total: s.total + 15});
 export function finish(pick: Side = 0) {
