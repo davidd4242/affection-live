@@ -1,0 +1,55 @@
+/* 直播画面：1920×1080，背景透明。只有这一层会进 OBS。
+   OBS 28–30 自带的浏览器内核是 Chromium 103：不能用 color-mix、单独的 scale/translate 属性、不带前缀的 mask、:has、嵌套写法。
+   需要混色的地方在 render.ts 里算好，写进 --t（带透明度的底）、--l（浅一点）、--g（发光）。 */
+.ov{--c1:#e5404b;--c2:#1b78f2;--sp:1;--dark:rgba(16,16,18,.66);--out:cubic-bezier(.16,1,.3,1);--pop:cubic-bezier(.34,1.45,.5,1);position:absolute;top:0;left:0;width:1920px;height:1080px;overflow:hidden;transform-origin:0 0;color:#fff;font:500 34px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;user-select:none;-webkit-font-smoothing:antialiased}
+.ov *{box-sizing:border-box}
+.o1{--c:var(--c1);--t:var(--t1);--l:var(--l1)}.o2{--c:var(--c2);--t:var(--t2);--l:var(--l2)}
+
+.ov .aff{position:absolute;left:64px;top:56px;width:600px;height:108px;padding:18px 34px 0 122px;border-radius:34px;background:var(--dark);transform:scale(var(--scale));transform-origin:0 0;transition:opacity .4s}
+[data-bar=center] .aff{left:660px;transform-origin:50% 0}[data-bar=right] .aff{left:auto;right:64px;transform-origin:100% 0}[data-bar=off] .aff{opacity:0}
+.ava{position:absolute;left:18px;top:14px;width:80px;height:80px;border-radius:24px;background:var(--c1) center/cover;display:grid;place-items:center}.ava.pic svg{display:none}
+.ava svg{width:42px;fill:#fff;animation:beat 1.6s ease-in-out infinite}@keyframes beat{0%,60%,100%{transform:scale(1)}20%{transform:scale(1.14)}}
+.who{display:flex;justify-content:space-between;align-items:baseline;gap:20px;line-height:1.2;font-size:30px}.who span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.who b{font-size:40px;line-height:1;font-weight:500;font-variant-numeric:tabular-nums}
+.ov .bar{height:14px;margin-top:14px;border-radius:7px;overflow:hidden;background:rgba(255,255,255,.2)}.ov .bar i{display:block;height:100%;border-radius:7px;background:var(--l1);transform:translateX(-100%)}
+
+.deck{position:absolute;left:0;right:0;top:384px;display:flex;flex-direction:column;align-items:center;gap:42px;transform:scale(var(--scale));transform-origin:50% 40%}
+[data-layout=column] .deck{top:300px;gap:32px}[data-place=low] .deck{top:auto;bottom:56px;transform-origin:50% 100%}
+.ask{display:flex;justify-content:center;align-items:center;gap:22px;transition:opacity calc(.35s*var(--sp)),transform calc(.55s*var(--sp)) var(--out)}
+.ask h3{margin:0;padding:0 44px;max-width:1270px;height:108px;border-radius:34px;background:var(--dark);color:#fff;font-size:54px;font-weight:600;line-height:108px;white-space:nowrap;overflow:hidden}[data-ask=false] .ask h3{display:none}
+.ring{position:relative;flex:none;width:108px;height:108px;border-radius:50%;background:var(--dark);transition:transform .3s}
+.ring svg{position:absolute;inset:9px;transform:rotate(-90deg)}.ring circle{fill:none;stroke:rgba(255,255,255,.18);stroke-width:2.4}.ring .go{stroke:#fff;stroke-dasharray:100;stroke-linecap:round;transition:stroke .3s}
+.ring b{position:absolute;inset:0;display:grid;place-items:center;font-size:42px;font-weight:500;font-variant-numeric:tabular-nums}.ring[data-wide=true] b{font-size:34px}
+[data-hot=true] .go{stroke:#ffd25e}[data-hot=true] b{color:#ffd25e}.ring[data-hot=true]{animation:tick 1s ease-in-out infinite}@keyframes tick{50%{transform:scale(1.09)}}[data-hold=true] .ring{opacity:.6}
+
+.opts{display:flex;justify-content:center;gap:40px}[data-layout=column] .opts{flex-direction:column;gap:26px}
+.opt{position:relative;width:600px;height:310px;border-radius:44px;corner-shape:superellipse(1.5);transition:opacity calc(.4s*var(--sp)),transform calc(.6s*var(--sp)) var(--pop),filter .5s}
+[data-layout=column] .opt{width:1000px;height:186px;border-radius:38px}
+.tank,.opt .fill{position:absolute;inset:0}.tank{overflow:hidden;border-radius:inherit;corner-shape:inherit;background:var(--t)}
+.tank::after{content:"";position:absolute;inset:0;z-index:2;border-radius:inherit;corner-shape:inherit;border:2px solid rgba(255,255,255,.34)}
+.opt .fill{background:var(--c);will-change:transform;transform:translateY(100%)}
+.wave{position:absolute;left:0;top:-26px;width:200%;height:28px;fill:var(--c);overflow:visible;animation:wave 3.4s linear infinite;transition:opacity .3s}@keyframes wave{to{transform:translateX(-50%)}}
+.wave .crest{fill:none;stroke:rgba(255,255,255,.7);stroke-width:4;vector-effect:non-scaling-stroke}[data-phase=result] .wave,[data-dir=right] .wave{opacity:0}[data-dir=right] .fill{box-shadow:4px 0 0 rgba(255,255,255,.6)}
+.txt{position:relative;z-index:4;display:flex;flex-direction:column;height:100%;padding:30px 38px;text-shadow:0 1px 8px rgba(0,0,0,.28)}.txt .top{display:flex;justify-content:space-between;align-items:center}
+.no{display:grid;place-items:center;width:62px;height:62px;border-radius:18px;background:#fff;color:var(--c);font-size:40px;font-weight:600;line-height:1;text-shadow:none}
+.cnt b{font-size:60px;line-height:1;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.02em}.cnt small{margin-left:8px;font-size:30px;opacity:.86}
+.txt strong{margin-top:auto;font-size:52px;line-height:1.2;font-weight:600;overflow-wrap:anywhere}.txt p{margin:8px 0 0;font-size:32px;opacity:.92}
+[data-layout=column] .txt{display:grid;grid-template-columns:62px minmax(0,1fr) auto;grid-template-rows:1fr auto 1fr;column-gap:30px;align-items:center;padding:0 40px}[data-layout=column] .top{display:contents}[data-layout=column] .no{grid-area:1/1/4/2}[data-layout=column] .cnt{grid-area:1/3/4/4}[data-layout=column] strong{grid-area:2/2;margin:-34px 0 0;white-space:nowrap}[data-layout=column] .txt p{grid-area:2/2;margin:72px 0 0;font-size:28px}
+
+/* 玻璃皮肤：网页看不到 OBS 里后面的画面，折射做不了，用高光和描边做出质感 */
+[data-skin=glass] .tank{background:linear-gradient(160deg,rgba(255,255,255,.34),rgba(255,255,255,.06) 42%,rgba(255,255,255,.14)),var(--t);box-shadow:inset 0 0 40px rgba(255,255,255,.16)}
+[data-skin=glass] .tank::after{border:0;padding:3px;background:linear-gradient(150deg,rgba(255,255,255,.95),rgba(255,255,255,.18) 36%,rgba(255,255,255,.1) 64%,rgba(255,255,255,.75));-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask-composite:exclude}
+[data-skin=glass] .fill{background:linear-gradient(180deg,var(--l),var(--c) 60%)}[data-skin=glass] .wave{fill:var(--l)}
+[data-skin=glass] :is(.aff,.ask h3,.ring){background:linear-gradient(160deg,rgba(255,255,255,.2),rgba(255,255,255,.02) 50%),rgba(20,20,26,.56);box-shadow:inset 0 0 0 2px rgba(255,255,255,.26)}
+
+.pop{position:absolute;z-index:6;white-space:nowrap;padding:14px 28px;border-radius:40px;background:#fff;color:#161616;font-size:40px;font-weight:600;line-height:1;opacity:0;text-align:center}
+.pop.gift{left:50%;top:-40px;min-width:180px;margin-left:-90px;color:var(--c)}[data-layout=column] .pop.gift{left:auto;right:40px;top:-30px}
+.pop.rise,.pop.fall{left:calc(100% + 22px);top:14px;font-size:48px;color:#c8325f}.pop.fall{color:#2559c7}[data-bar=right] :is(.pop.rise,.pop.fall){left:auto;right:calc(100% + 22px)}
+
+.ov[data-phase=idle] .ask{opacity:0;transform:translateY(-30px)}.ov[data-phase=idle] .opt{opacity:0;transform:translateY(90px) scale(.92);transition:opacity calc(.35s*var(--sp)),transform calc(.45s*var(--sp)) ease-in}
+.ov:not([data-phase=idle]) .o2{transition-delay:.12s}.ov:is([data-phase=count],[data-phase=choose]) .opt{animation:hold 1.2s ease-in-out infinite}@keyframes hold{50%{transform:scale(.985)}}.ov[data-phase=result] .o2{transition-delay:0s}
+.ov[data-phase=result] .ring{transform:scale(0)}
+.ov[data-phase=result][data-win="1"] .o1,.ov[data-phase=result][data-win="2"] .o2{transform:scale(1.07);filter:drop-shadow(0 0 40px var(--l))}
+.ov[data-phase=result][data-win="1"] .o2,.ov[data-phase=result][data-win="2"] .o1{opacity:.24;transform:scale(.92);filter:saturate(.3)}
+
+.fin{position:absolute;left:0;right:0;top:426px;width:max-content;height:228px;margin:0 auto;display:flex;align-items:center;gap:34px;padding:0 76px;border-radius:60px;corner-shape:superellipse(1.5);background:var(--dark);opacity:0;transform:scale(.8);transition:opacity .5s,transform .7s var(--pop),visibility .5s;visibility:hidden}
+.fin[data-on=true]{opacity:1;transform:none;visibility:visible}.fin i{display:grid;place-items:center;width:96px;height:96px;border-radius:30px;background:var(--c1)}.fin svg{width:52px;fill:#fff;animation:beat 1.6s ease-in-out infinite}.fin b{font-size:76px;font-weight:600;line-height:1.2;white-space:nowrap}
