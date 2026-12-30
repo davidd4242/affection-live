@@ -3,7 +3,7 @@ import {createPortal} from 'react-dom';
 import {Check, CircleAlert, Minus, Plus, type LucideIcon} from 'lucide-react';
 
 export const I = ({of: Of, size = 16}: {of: LucideIcon; size?: number}) => <Of size={size} strokeWidth={1.5} aria-hidden/>;
-type B = {children?: ReactNode; icon?: LucideIcon; kind?: '' | 'primary' | 'line' | 'ghost' | 'bad'; sm?: boolean; id?: string; disabled?: boolean; 'data-first'?: boolean; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void};
+type B = {children?: ReactNode; icon?: LucideIcon; kind?: '' | 'primary' | 'line' | 'ghost' | 'bad'; sm?: boolean; id?: string; disabled?: boolean; 'data-first'?: boolean; 'aria-label'?: string; 'aria-pressed'?: boolean; 'data-tip'?: string; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void};
 export const Btn = ({children, icon, kind = '', sm, ...p}: B) => <button type="button" className={`btn ${kind}${sm ? ' sm' : ''}`} {...p}>{icon && <I of={icon} size={sm ? 14 : 16}/>}{children}</button>;
 export const Ico = ({icon, label, on, side, bad, ...p}: {icon: LucideIcon; label: string; on?: boolean; side?: 'down' | 'right'; bad?: boolean; id?: string; disabled?: boolean; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void}) =>
   <button type="button" className={`ico${on ? ' on' : ''}${bad ? ' bad' : ''}`} aria-label={label} aria-pressed={on} data-tip={label} data-side={side} {...p}><I of={icon}/></button>;
@@ -33,7 +33,7 @@ export const Text = ({value, set, label, max, hint, id, onEnter, auto}: {value: 
 export const Range = ({value, set, min, max, label}: {value: number; set: (v: number) => void; min: number; max: number; label: string}) =>
   <input type="range" className="rng" aria-label={label} min={min} max={max} value={value} style={{'--p': (value - min) / (max - min) * 100 + '%'} as React.CSSProperties} onChange={e => set(+e.target.value)}/>;
 
-export const Row = ({label, hint, children}: {label: string; hint?: string; children: ReactNode}) => <div className="row2"><span>{label}{hint && <small>{hint}</small>}</span>{children}</div>;
+export const Row = ({label, hint, id, children}: {label: string; hint?: string; id?: string; children: ReactNode}) => <div className="row2" id={id}><span>{label}{hint && <small>{hint}</small>}</span>{children}</div>;
 
 /** 弹出来的东西要挂在皮肤容器里，颜色才跟得上。 */
 const Out = ({children}: {children: ReactNode}) => createPortal(children, document.querySelector('.shell') ?? document.body);
@@ -46,14 +46,14 @@ export function Menu({at, items, close}: {at: {x: number; y: number}; items: Ite
     addEventListener('pointerdown', down, true); addEventListener('keydown', key); addEventListener('wheel', close, {passive: true});
     return () => { removeEventListener('pointerdown', down, true); removeEventListener('keydown', key); removeEventListener('wheel', close); };
   }, []);
-  return <Out><div className="pop-menu" role="menu" ref={box} style={{left: pos.x, top: pos.y}}>{items.map((m, i) => m === '-' ? <hr key={i}/> :
+  return <Out><div className="pop-menu" data-ui role="menu" ref={box} style={{left: pos.x, top: pos.y}}>{items.map((m, i) => m === '-' ? <hr key={i}/> :
     <button type="button" role="menuitem" key={i} className={m.bad ? 'bad' : ''} onClick={() => { close(); m.run(); }}><I of={m.icon}/>{m.text}{m.hint && <small>{m.hint}</small>}</button>)}</div></Out>;
 }
 /** 弹窗。wide 用来放列表；按 Esc 或点外面关闭 */
 export function Sheet({title, close, children, wide}: {title: string; close: () => void; children: ReactNode; wide?: boolean}) {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { const back = document.activeElement as HTMLElement | null, k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); close(); } }; addEventListener('keydown', k, true); if (!box.current!.contains(document.activeElement)) box.current!.querySelector<HTMLElement>('[data-first],input,button')?.focus({preventScroll: true}); return () => { removeEventListener('keydown', k, true); back?.focus?.({preventScroll: true}); }; }, []);
-  return <Out><div className="veil" onPointerDown={e => { if (e.target === e.currentTarget) close(); }}><div className={'dlg' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title} ref={box}><h2>{title}</h2>{children}</div></div></Out>;
+  return <Out><div className="veil" data-ui onPointerDown={e => { if (e.target === e.currentTarget) close(); }}><div className={'dlg' + (wide ? ' wide' : '')} role="dialog" aria-modal="true" aria-label={title} ref={box}><h2>{title}</h2>{children}</div></div></Out>;
 }
 export function Dialog({title, text, yes, no = '取消', run, close, bad}: {title: string; text: string; yes: string; no?: string; run: () => void; close: () => void; bad?: boolean}) {
   return <Sheet title={title} close={close}><p>{text}</p><footer><Btn onClick={close} id="dlg-no">{no}</Btn><Btn kind={bad ? 'bad' : 'primary'} id="dlg-yes" onClick={() => { close(); run(); }}>{yes}</Btn></footer></Sheet>;

@@ -32,7 +32,7 @@ function connect() {
       case 'project': if (m.by && m.by === world.client && m.project.id === world.project?.id) return; 
         // 重连时先收到旧内容：把断线期间没发出去的改动补上去再发
         if (!m.by && m.project.id === world.project?.id && Object.keys(dirty).length) { put({project: {...m.project, ...dirty}}); return flush(); }
-        dirty = {}; return put({project: m.project});
+        clearTimeout(timer); dirty = {}; return put({project: m.project});
       case 'run': return put({run: m.run});
       case 'links': return put({links: m.links});
       case 'log': return put({log: (m.reset ? m.items : [...m.items, ...(world.log ?? [])]).slice(0, LIMITS.log)});
@@ -61,6 +61,9 @@ export function edit(p: ProjectPatch) {
 export function flush() {
   clearTimeout(timer); if (!Object.keys(dirty).length || ws?.readyState !== WebSocket.OPEN) return;
   const p = dirty; dirty = {}; void act('project.patch', p);
+}
+export function discard() {
+  clearTimeout(timer); dirty = {};
 }
 addEventListener('pagehide', flush);
 export const start = connect;

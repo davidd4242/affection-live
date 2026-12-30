@@ -17,14 +17,25 @@ const PNG_DATA = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1
 
 const makeRichProject = (): Project => {
   const p = newProject('proj123', '晚间互动剧情');
-  p.vote = { danmaku: false, seconds: 45, once: false, grace: 5, tie: 20, floor: 10 };
+  p.vote = {
+    danmaku: false,
+    seconds: 45,
+    once: false,
+    grace: 5,
+    tie: 20,
+    floor: 10,
+    mini: 'after',
+    miniAfter: 12,
+  };
   p.gift = {
     votes: true,
     aff: false,
     table: [
       { id: 'g1', name: '小花', icon: 'https://example.com/flower.png', price: 10, votes: 5, aff: 2 },
+      { id: 'g2', name: '星星', icon: 'https://example.com/star.png', price: 20, votes: 10, aff: 4 },
     ],
     other: { votes: 1, aff: 0 },
+    pick: ['g1', 'g2'],
   };
   p.look = {
     name: '测试角色',
@@ -39,6 +50,7 @@ const makeRichProject = (): Project => {
     barColor: '#223344',
     bar: 'right',
     place: 'low',
+    side: 'left',
     scale: 115,
     showQuestion: false,
     showEnd: false,
@@ -298,6 +310,8 @@ test('readFile 数值夹紧、字符串截断、颜色/头像/图标校验、清
     grace: 0,
     tie: 600,
     floor: 0,
+    mini: 'button',
+    miniAfter: 3,
   });
 
   // 礼物规则清洗
@@ -470,8 +484,11 @@ test('readFile 导入旧版 v2：start 去掉且含入线的起手卡进 wait、
   assert.equal(look?.c2, def.c2);
   assert.equal(look?.barStyle, def.barStyle);
   assert.equal(look?.barColor, def.barColor);
+  assert.equal(look?.side, def.side);
   assert.equal(look?.showQuestion, false);
   assert.equal(look?.place, 'low');
+  assert.deepStrictEqual(res.data.vote, defVote());
+  assert.deepStrictEqual(res.data.gift, defGift());
 
   // q-free 无其他入线不进 wait；q-shared 既有 start 指向又有 c1->c2 入线，进 wait
   assert.deepStrictEqual(progress, {
@@ -685,4 +702,86 @@ test('readFile 导入缺少 barStyle 与 barColor 的旧 v3 整个工程文件�
     barStyle: def.barStyle,
     barColor: def.barColor,
   });
+});
+
+test('validateVote 校验 mini 与 miniAfter，validateLook 校验 side，validateGift 校验 pick', () => {
+  const dv = defVote();
+  assert.equal(validateVote({ mini: 'start' }).mini, 'start');
+  assert.equal(validateVote({ mini: 'after' }).mini, 'after');
+  assert.equal(validateVote({ mini: 'button' }).mini, 'button');
+  assert.equal(validateVote({}).mini, dv.mini);
+  assert.equal(validateVote({ mini: 'auto' }).mini, dv.mini);
+  assert.equal(validateVote({ mini: 1 }).mini, dv.mini);
+
+  assert.equal(validateVote({ miniAfter: 1 }).miniAfter, 1);
+  assert.equal(validateVote({ miniAfter: 600 }).miniAfter, 600);
+  assert.equal(validateVote({ miniAfter: 5.6 }).miniAfter, 6);
+  assert.equal(validateVote({ miniAfter: 0 }).miniAfter, 1);
+  assert.equal(validateVote({ miniAfter: -10 }).miniAfter, 1);
+  assert.equal(validateVote({ miniAfter: 999 }).miniAfter, 600);
+  assert.equal(validateVote({}).miniAfter, dv.miniAfter);
+  assert.equal(validateVote({ miniAfter: '5' }).miniAfter, dv.miniAfter);
+  assert.equal(validateVote({ miniAfter: Number.NaN }).miniAfter, dv.miniAfter);
+
+  const dl = defLook();
+  assert.equal(validateLook({ side: 'left' }).side, 'left');
+  assert.equal(validateLook({ side: 'right' }).side, 'right');
+  assert.equal(validateLook({}).side, dl.side);
+  assert.equal(validateLook({ side: 'center' }).side, dl.side);
+  assert.equal(validateLook({ side: 1 }).side, dl.side);
+
+  const table = [
+    { id: 'g1', name: '花', icon: '', price: 10, votes: 5, aff: 0 },
+    { id: 'g2', name: '星', icon: '', price: 20, votes: 10, aff: 0 },
+  ];
+  // 合法两个不同礼物保留
+  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'g2'] }).pick, ['g1', 'g2']);
+  assert.deepStrictEqual(validateGift({ table, pick: ['', 'g2'] }).pick, ['', 'g2']);
+  // 不在 table 里（如已删除的礼物）清成空
+  assert.deepStrictEqual(validateGift({ table, pick: ['deleted', 'g2'] }).pick, ['', 'g2']);
+  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'deleted'] }).pick, ['g1', '']);
+  // 两个相同时第二个清成空
+  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'g1'] }).pick, ['g1', '']);
+  // 格式不对回退 ['', '']
+  for (const bad of [undefined, null, 'g1', ['g1'], ['g1', 'g2', 'g3'], [1, 'g2'], ['g1', null], {}]) {
+    assert.deepStrictEqual(validateGift({ table, pick: bad }).pick, ['', '']);
+  }
+});
+
+test('exportFile 与 readFile 往返保留 mini/miniAfter/pick/side，旧 v3 缺这些字段时补默认且保留其他设置', () => {
+  const p = makeRichProject();
+  const exp = exportFile(p, 'project');
+  const parsed = JSON.parse(exp.text);
+  assert.equal(parsed.vote.mini, 'after');
+  assert.equal(parsed.vote.miniAfter, 12);
+  assert.deepStrictEqual(parsed.gift.pick, ['g1', 'g2']);
+  assert.equal(parsed.look.side, 'left');
+
+  const imp = readFile(exp.text);
+  assert.deepStrictEqual(imp.data.vote, p.vote);
+  assert.deepStrictEqual(imp.data.gift, p.gift);
+  assert.deepStrictEqual(imp.data.look, p.look);
+
+  // 模板导出不含设置
+  const tpl = JSON.parse(exportFile(p, 'template').text);
+  assert.equal('vote' in tpl, false);
+  assert.equal('gift' in tpl, false);
+  assert.equal('look' in tpl, false);
+
+  // 旧 v3 缺少 mini / miniAfter / pick / side 时补默认，其他设置不变
+  const legacy = JSON.parse(exp.text);
+  const { mini: _m, miniAfter: _ma, ...legacyVote } = legacy.vote;
+  const { pick: _pk, ...legacyGift } = legacy.gift;
+  const { side: _sd, ...legacyLook } = legacy.look;
+  legacy.vote = legacyVote;
+  legacy.gift = legacyGift;
+  legacy.look = legacyLook;
+
+  const impLegacy = readFile(JSON.stringify(legacy));
+  const dv = defVote();
+  const dg = defGift();
+  const dl = defLook();
+  assert.deepStrictEqual(impLegacy.data.vote, { ...legacyVote, mini: dv.mini, miniAfter: dv.miniAfter });
+  assert.deepStrictEqual(impLegacy.data.gift, { ...legacyGift, pick: dg.pick });
+  assert.deepStrictEqual(impLegacy.data.look, { ...legacyLook, side: dl.side });
 });

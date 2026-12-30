@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Store } from '../src/core/api.ts';
-import { DEFAULT_PORT, LIMITS, defLook, newProject } from '../src/shared/defaults.ts';
+import { DEFAULT_PORT, LIMITS, defGift, defLook, defVote, newProject } from '../src/shared/defaults.ts';
 import { createStore } from '../src/core/store.ts';
 
 const execFileAsync = promisify(execFile);
@@ -54,9 +54,31 @@ test('init 空目录自动建示例剧情并落盘，theme 默认 light，settin
     room: '12345',
     current: list[0].id,
     port: 18521,
+    guided: false,
   });
   assert.equal(store2.list().length, 1);
   assert.equal(store2.get(list[0].id).title, '示例剧情');
+});
+
+test('旧 settings.json 没有 guided 时当 false，保存 guided: true 可持久化', async (t) => {
+  const dir = await makeTempDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await writeFile(
+    join(dir, 'settings.json'),
+    JSON.stringify({ theme: 'dark', room: '12345', current: '', port: DEFAULT_PORT }),
+    'utf8',
+  );
+
+  const store = createStore(dir);
+  await store.init();
+  assert.equal(store.settings().guided, false);
+
+  await store.saveSettings({ guided: true });
+  const store2 = createStore(dir);
+  await store2.init();
+  assert.equal(store2.settings().guided, true);
+  assert.equal(store2.settings().theme, 'dark');
+  assert.equal(store2.settings().room, '12345');
 });
 
 test('已有 settings.json 里合法 theme 保留，缺少或非法时回退 light', async (t) => {
@@ -348,7 +370,7 @@ test('重启后复用已有备份时间戳，10 分钟内不覆盖刚备好的�
   assert.equal(backupRaw.title, '原版');
 });
 
-test('旧存档缺少 barStyle 与 barColor 时正常打开，补上默认值且保留其他外观与设置', async (t) => {
+test('旧存档缺少 barStyle/barColor/side/mini/miniAfter/pick 时正常打开，补上默认值且保留其他外观与设置', async (t) => {
   const dir = await makeTempDir();
   t.after(() => rm(dir, { recursive: true, force: true }));
 
@@ -357,8 +379,8 @@ test('旧存档缺少 barStyle 与 barColor 时正常打开，补上默认值且
 
   const base = newProject('oldproj01', '旧版存档工程');
   base.updated = 1_700_000_123_456;
-  base.vote = { danmaku: false, seconds: 45, once: false, grace: 5, tie: 10, floor: 8 };
-  base.gift = {
+  const legacyVote = { danmaku: false, seconds: 45, once: false, grace: 5, tie: 10, floor: 8 };
+  const legacyGift = {
     votes: false,
     aff: true,
     table: [{ id: 'g1', name: '小花', icon: 'https://example.com/g.png', price: 5, votes: 2, aff: 1 }],
@@ -388,7 +410,7 @@ test('旧存档缺少 barStyle 与 barColor 时正常打开，补上默认值且
     showEnd: false,
     speed: 'fast' as const,
   };
-  const legacyDisk = { ...base, look: legacyLook };
+  const legacyDisk = { ...base, vote: legacyVote, gift: legacyGift, look: legacyLook };
   await writeFile(join(projectsDir, 'oldproj01.json'), JSON.stringify(legacyDisk, null, 1), 'utf8');
 
   const store = createStore(dir);
@@ -403,16 +425,19 @@ test('旧存档缺少 barStyle 与 barColor 时正常打开，补上默认值且
   );
 
   const loaded = store.get('oldproj01');
-  const def = defLook();
+  const dl = defLook();
+  const dv = defVote();
+  const dg = defGift();
   assert.deepStrictEqual(loaded.look, {
     ...legacyLook,
-    barStyle: def.barStyle,
-    barColor: def.barColor,
+    barStyle: dl.barStyle,
+    barColor: dl.barColor,
+    side: dl.side,
   });
   assert.equal(loaded.title, '旧版存档工程');
   assert.equal(loaded.updated, 1_700_000_123_456);
-  assert.deepStrictEqual(loaded.vote, base.vote);
-  assert.deepStrictEqual(loaded.gift, base.gift);
+  assert.deepStrictEqual(loaded.vote, { ...legacyVote, mini: dv.mini, miniAfter: dv.miniAfter });
+  assert.deepStrictEqual(loaded.gift, { ...legacyGift, pick: dg.pick });
   assert.deepStrictEqual(loaded.progress, base.progress);
   assert.deepStrictEqual(loaded.story, base.story);
 });

@@ -37,6 +37,7 @@ const defaultSaved = (): Saved => ({
   room: '',
   current: '',
   port: DEFAULT_PORT,
+  guided: false,
 });
 
 const truncate = (s: string, max: number): string => {
@@ -62,7 +63,8 @@ const parseSaved = (raw: unknown): Saved => {
     typeof raw.port === 'number' && Number.isInteger(raw.port) && raw.port >= 1 && raw.port <= 65535
       ? raw.port
       : def.port;
-  return { theme, room, current, port };
+  const guided = typeof raw.guided === 'boolean' ? raw.guided : def.guided;
+  return { theme, room, current, port, guided };
 };
 
 const parseProjectFile = (raw: unknown, fileId: string, fallbackTime: number): Project => {
@@ -503,6 +505,9 @@ export const createStore = (
         p.port <= 65535
       ) {
         next.port = p.port;
+      }
+      if (typeof p.guided === 'boolean') {
+        next.guided = p.guided;
       }
       saved = next;
       settingsGen += 1;

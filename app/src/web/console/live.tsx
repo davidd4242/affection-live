@@ -1,5 +1,5 @@
 import {memo, useEffect, useRef, useState, type PointerEvent as PE} from 'react';
-import {ArrowRight, Bell, Check, CornerDownRight, EyeOff, Flag, Grid2x2, Heart, LocateFixed, Maximize, Minus, Pause, Play, Plus, RotateCcw, Square, TrendingDown, TrendingUp, Undo2} from 'lucide-react';
+import {ArrowRight, Bell, Check, CornerDownRight, EyeOff, Flag, Grid2x2, Heart, LocateFixed, Maximize, Minus, PanelRight, Pause, Play, Plus, RotateCcw, Square, TrendingDown, TrendingUp, Undo2} from 'lucide-react';
 import type {Card, Next, Project, Run, VoteRun} from '../../shared/types.ts';
 import {Btn, Dialog, I, Ico, Menu, type Item} from './kit';
 import {Stage} from './stage';
@@ -48,7 +48,7 @@ function NextBox({run, project}: {run: Run; project: Project}) {
       : !list.length ? <div className="none"><span>后面没有卡片了。点下面任何一张卡片，可以让它弹出来。</span></div>
       : <ul className="nexts">{list.slice(0, 3).map(({n, c}, i) => <li key={c.id} className={(c.kind === 'end' ? 'end' : c.when) + (i ? '' : ' first')} data-next={c.id}>
         <span className="ic"><I of={icon(c)}/></span><div><b>{c.title}</b><small>{when(c)}{c.when !== 'now' && <em>{need(n)}{!n.due && !n.need && '，等你点弹出'}</em>}</small></div>
-        <Btn sm icon={c.kind === 'end' ? Flag : Play} onClick={() => act('run.pop', {card: c.id})}>{c.kind === 'end' ? '到这里' : '弹出'}</Btn>
+        <Btn sm id={i ? undefined : 'lv-pop'} icon={c.kind === 'end' ? Flag : Play} onClick={() => act('run.pop', {card: c.id})}>{c.kind === 'end' ? '到这里' : '弹出'}</Btn>
         <s><i style={{transform: `scaleX(${full(n)})`}}/></s>
         {c.note && <span className="note"><I of={Bell} size={13}/>{c.note}</span>}</li>)}</ul>}
   </section>;
@@ -59,13 +59,16 @@ function VoteBox({v, project}: {v: VoteRun; project: Project}) {
   const left = useLeft(v), c = project.story.cards.find(x => x.id === v.card), sum = Math.max(v.votes[0] + v.votes[1], project.vote.floor, 1), voting = v.phase === 'vote', done = v.phase === 'result';
   if (!c) return <section className="box"/>;
   const say = {ask: '准备', vote: v.paused === 'offline' ? '弹幕断开，先停住' : v.paused ? '暂停了' : '投票中', count: '统计中', choose: v.why === 'tie' ? '平票，请你选一边' : '没人投，请你选一边', result: '选好了'}[v.phase];
+  const meta = v.held > 0 ? `${v.held} 票先记着` : v.phase === 'choose' && v.why === 'none' ? '' : `${v.people} 人`;
+  const smallText = v.small ? '回到中间' : '缩到旁边';
   return <section className={'box voting' + (v.phase === 'choose' ? ' call' : '')} aria-label="正在投票">
-    <header><b>{c.title}</b><span className="st"><i className={'dot ' + (v.paused || v.phase === 'choose' ? 'warn' : done ? 'ok' : 'run')}/>{say}</span></header>
+    <header><b>{c.title}</b><span className="st"><i className={'dot ' + (v.paused || v.phase === 'choose' ? 'warn' : done ? 'ok' : 'run')}/>{meta ? `${say} · ${meta}` : say}</span></header>
     {c.options.map((o, i) => { const to = leads(project, c.id, i); return <button type="button" key={i} id={'pick-' + (i + 1)} className={`vote v${i + 1}${done && v.winner === i + 1 ? ' won' : ''}${done && v.winner !== i + 1 ? ' lost' : ''}`} disabled={done} aria-label={`直接选 ${i + 1} 号：${o.text}`} onClick={() => act('run.pick', {side: (i + 1) as 1 | 2})}>
       <s style={{transform: `scaleX(${v.votes[i] / sum})`}}/><i>{i + 1}</i><span>{o.text}<small>{signed(o.delta)}{to && <><I of={ArrowRight} size={12}/>{to}</>}</small></span><u>直接选</u><b>{v.votes[i]}</b></button>; })}
     {c.note && <span className="note"><I of={Bell} size={13}/>{c.note}</span>}
-    <footer><Ico icon={v.paused ? Play : Pause} label={v.paused ? '继续' : '暂停'} id="v-pause" disabled={!voting} on={!!v.paused && voting} onClick={() => act('run.pause', {on: !v.paused})}/><Btn kind="ghost" icon={Plus} id="v-more" disabled={!voting && v.phase !== 'count'} onClick={() => act('run.extend', {seconds: 15})}>15 秒</Btn><Ico icon={EyeOff} label="收起，不算这次" id="v-hide" disabled={done} onClick={() => act('run.hide', {})}/>
-      <span className="clock"><b>{voting || v.phase === 'ask' ? clock(left) : ''}</b><small>{v.held > 0 ? `${v.held} 票先记着` : `${v.people} 人投票`}</small></span>
+    <footer><Ico icon={v.paused ? Play : Pause} label={v.paused ? '继续' : '暂停'} id="v-pause" disabled={!voting} on={!!v.paused && voting} onClick={() => act('run.pause', {on: !v.paused})}/><Btn kind="ghost" icon={Plus} id="v-more" aria-label="加时 15 秒" data-tip="加时 15 秒" disabled={!voting && v.phase !== 'count'} onClick={() => act('run.extend', {seconds: 15})}><span>15 秒</span></Btn><Ico icon={EyeOff} label="收起，不算这次" id="v-hide" disabled={done} onClick={() => act('run.hide', {})}/>
+      <Btn kind="ghost" icon={PanelRight} id="v-small" aria-label={smallText} data-tip={smallText} aria-pressed={v.small} disabled={!voting && v.phase !== 'ask'} onClick={() => act('run.small', {on: !v.small})}><span>{smallText}</span></Btn>
+      <span className="clock"><b>{voting || v.phase === 'ask' ? clock(left) : ''}</b></span>
       <button type="button" className="round" id="go" aria-label="现在就结束投票" data-tip="现在结束" disabled={!voting && v.phase !== 'count'} onClick={() => act('run.finish', {})}><Square size={12} fill="currentColor" strokeWidth={0}/></button></footer>
   </section>;
 }

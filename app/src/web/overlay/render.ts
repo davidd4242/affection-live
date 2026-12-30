@@ -6,8 +6,9 @@ export type Overlay = {state(s: OverlayState): void; fx(f: Fx): void; dispose():
 
 const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.6C5.2 16 2.6 12.4 2.6 8.7 2.6 5.8 4.8 3.7 7.5 3.7c1.8 0 3.5.9 4.5 2.5 1-1.6 2.7-2.5 4.5-2.5 2.7 0 4.9 2.1 4.9 5 0 3.7-2.6 7.3-9.4 11.9z"/></svg>';
 const WAVE = 'M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0';
+const BOX = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18v4H3zM12 8v13M5 12v9h14v-9M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg>';
 const opt = (n: number) => `<div class="opt o${n}"><div class="tank"><div class="fill"><svg class="wave" viewBox="0 0 1200 28" preserveAspectRatio="none"><path d="${WAVE}V28H0z"/><path class="crest" d="${WAVE}"/></svg></div></div>
-  <div class="txt"><div class="top"><b class="no">${n}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong></strong><p>发送弹幕 ${n}，投 ${n} 号选项</p></div></div>`;
+  <div class="txt"><div class="top"><b class="no">${n}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong></strong><p><span></span><i>${BOX}<img alt="" referrerpolicy="no-referrer"></i><b></b></p></div></div>`;
 const HTML = `<div class="aff"><div class="ava">${HEART}</div><div class="who"><span></span><b></b></div><div class="bar"><i></i></div></div>
   <div class="strip"></div><div class="hud"><div class="face">${HEART}</div><div class="cap nm"><span></span></div>
     <div class="cap num"><div class="tube"><i></i></div><em>${HEART}</em><b><span></span><small>/100</small></b><u><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg></u></div></div>
@@ -32,7 +33,8 @@ export function mountOverlay(host: HTMLElement): Overlay {
   const ov = document.createElement('div'); ov.className = 'ov boot'; ov.style.visibility = 'hidden'; ov.dataset.phase = 'idle'; ov.innerHTML = HTML; host.append(ov);
   const $ = <T extends Element = HTMLElement>(q: string) => ov.querySelector(q) as T;
   const aff = $('.aff'), ava = $('.ava'), who = $('.who span'), val = $('.who b'), bar = $('.bar i'), title = $('.ask h3'), ring = $('.ring'), go = $<SVGCircleElement>('.go'), secs = $('.ring b'), hud = $('.hud'), face = $('.face'), nick = $('.nm span'), num = $('.num'), hval = $('.num b span'), tube = $('.tube i'), fin = $('.fin'), finText = $('.fin b');
-  const opts = [$('.o1'), $('.o2')], fills = opts.map(o => o.querySelector('.fill') as HTMLElement), nums = opts.map(o => o.querySelector('.cnt b') as HTMLElement), names = opts.map(o => o.querySelector('strong') as HTMLElement);
+  const opts = [$('.o1'), $('.o2')], fills = opts.map(o => o.querySelector('.fill') as HTMLElement), nums = opts.map(o => o.querySelector('.cnt b') as HTMLElement), names = opts.map(o => o.querySelector('strong') as HTMLElement), hows = opts.map(o => o.querySelector('p') as HTMLElement);
+  for (const p of hows) { const im = p.querySelector('img')!; im.onload = () => p.classList.add('pic'); im.onerror = () => p.classList.remove('pic'); }
   const cur = {f: [0, 0], v: [0, 0], aff: -1, left: 0};
   /** 样式和第一份状态都到了才露面，免得先闪一下空的选项框；那几帧不做过渡 */
   let boot = 1;
@@ -42,11 +44,19 @@ export function mountOverlay(host: HTMLElement): Overlay {
   const text = (el: Element, v: string) => { if (el.textContent !== v) el.textContent = v; };
   const css = (el: HTMLElement | SVGElement, k: string, v: string) => { const m = seen.get(el) ?? {}; if (m[k] !== v) { m[k] = v; seen.set(el, m); el.style.setProperty(k, v); } };
 
+  /** 缩到旁边时两张卡片总是上下叠放，用的是左右排列那种卡片 */
+  const shape = () => s!.vote?.small ? 'row' : s!.look.layout;
   const words = () => {
-    const v = s!.vote!, key = JSON.stringify([v.question, v.options, s!.look.layout, s!.look.showQuestion]);
+    const v = s!.vote!, key = JSON.stringify([v.question, v.options, shape(), v.small, v.gifts, v.chat, s!.look.showQuestion]);
     if (key === textKey) return; textKey = key;
-    text(title, v.question); fit(title, 54, 30, () => title.scrollWidth <= 1180);
-    names.forEach((n, i) => { const wide = s!.look.layout === 'column'; text(n, v.options[i]); fit(n, wide ? 48 : 52, 26, () => n.scrollHeight <= (wide ? 62 : 128) && n.scrollWidth <= n.clientWidth + 1); });
+    text(title, v.question); if (v.small) fit(title, 46, 26, () => title.scrollHeight <= 150); else fit(title, 54, 20, () => title.scrollWidth <= 1180);
+    // 怎么投：弹幕、代表礼物，有哪样写哪样
+    hows.forEach((p, i) => {
+      const g = v.gifts[i], im = p.querySelector('img')!; p.dataset.gift = String(!!g); p.hidden = !g && !v.chat;
+      text(p.querySelector('span')!, g ? (v.chat ? `发弹幕 ${i + 1} 或送` : '送') : `发送弹幕 ${i + 1}，投 ${i + 1} 号选项`); text(p.querySelector('b')!, g?.name ?? '');
+      if ((im.getAttribute('src') ?? '') !== (g?.icon ?? '')) { p.classList.remove('pic'); if (g?.icon) im.src = g.icon; else im.removeAttribute('src'); }
+    });
+    names.forEach((n, i) => { const wide = shape() === 'column'; text(n, v.options[i]); fit(n, wide ? 48 : 52, 26, () => n.scrollHeight <= (wide ? 62 : 128) && n.scrollWidth <= n.clientWidth + 1); });
   };
   /** 横条里的名字：先缩小，再放不下才用省略号 */
   const naming = () => { const k = s!.look.name + s!.look.barStyle; if (k === nickKey) return; nickKey = k; text(nick, s!.look.name); fit(nick, 34, 24, () => nick.scrollWidth <= nick.clientWidth + 1); };
@@ -77,16 +87,25 @@ export function mountOverlay(host: HTMLElement): Overlay {
     const p = document.createElement('div'); p.className = 'pop ' + cls; p.textContent = words; at.append(p);
     p.animate([{opacity: 0, transform: 'translateY(24px) scale(.7)'}, {opacity: 1, transform: 'translateY(0) scale(1.06)', offset: .18}, {opacity: 1, transform: `translateY(${dy * .4}px) scale(1)`, offset: .6}, {opacity: 0, transform: `translateY(${dy}px) scale(1)`}], {duration: 1500 * (s ? SPEED[s.look.speed] : 1), easing: 'cubic-bezier(.2,.7,.3,1)'}).onfinish = () => p.remove();
   };
+  /** 中间和旁边之间：记下原来的位置，换好排法后从原位滑过去 */
+  const parts = [title, ring, ...opts], spot = (e: Element) => { const r = e.getBoundingClientRect(); return {x: r.left + r.width / 2, y: r.top + r.height / 2, w: r.width, h: r.height}; };
+  const slide = (from: ReturnType<typeof spot>[]) => parts.forEach((e, i) => {
+    const a = from[i], b = spot(e), k = b.w / e.offsetWidth; if (!a.w || !b.w) return;
+    const move = `translate(${(a.x - b.x) / k}px,${(a.y - b.y) / k}px)`;
+    e.animate([e === title ? {transform: move, opacity: 0} : {transform: `${move} scale(${a.w / b.w},${a.h / b.h})`}, {}], {duration: 720 * SPEED[s!.look.speed], easing: 'cubic-bezier(.3,.9,.25,1)'});
+  });
   return {
     state(n) {
+      const from = !boot && s?.vote && n.vote && s.vote.small !== n.vote.small ? parts.map(spot) : null;
       s = n; const l = n.look, v = n.vote;
       ov.dataset.phase = v ? v.phase : 'idle'; ov.dataset.win = String(v?.winner ?? 0); ov.dataset.hold = String(!!v?.paused);
-      Object.assign(ov.dataset, {dir: l.fill, skin: l.skin, layout: l.layout, place: l.place, bar: l.bar, style: l.barStyle, ask: String(l.showQuestion)});
+      Object.assign(ov.dataset, {dir: l.fill, skin: l.skin, layout: shape(), small: String(!!v?.small), side: l.side, place: l.place, bar: l.bar, style: l.barStyle, ask: String(l.showQuestion)});
       css(ov, '--c1', l.c1); css(ov, '--c2', l.c2); for (const [i, c] of [[1, l.c1], [2, l.c2]] as const) { css(ov, '--t' + i, glassy(c, l.base / 100 * (l.skin === 'glass' ? .72 : 1))); css(ov, '--l' + i, lighter(c, .18)); } css(ov, '--scale', String(l.scale / 100)); css(ov, '--sp', String(SPEED[l.speed]));
       css(ov, '--s0', glassy(l.barColor, .88)); css(ov, '--s1', darker(l.barColor, .2)); css(ov, '--s2', lighter(l.barColor, .5));
       text(who, l.name); naming();
       if (avatar !== l.avatar) { avatar = l.avatar; for (const a of [ava, face]) { a.style.backgroundImage = avatar ? `url("${avatar}")` : ''; a.classList.toggle('pic', !!avatar); } }
       if (v) words();
+      if (from) slide(from);
       // 结局亮相几秒就退开，不挡住后面的画面；刚打开页面时已经走到的结局不再演一次
       if (fresh) { fresh = false; ended = n.ending; }
       if (n.ending !== ended) { ended = n.ending; clearTimeout(finTimer); if (ended) { text(finText, ended); fit(finText, 76, 36, () => finText.scrollWidth <= 1300); fin.dataset.on = 'true'; finTimer = window.setTimeout(() => { fin.dataset.on = 'false'; }, 7000); } else fin.dataset.on = 'false'; }

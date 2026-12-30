@@ -39,9 +39,15 @@ export type VoteSet = {
   tie: number;
   /** 起步票数，只影响画面上的比例 */
   floor: number;
+  /** 选项卡什么时候缩到旁边：start 一弹出就在旁边；after 先在中间，过几秒自动缩；button 只在主播按按钮时缩 */
+  mini: 'start' | 'after' | 'button';
+  /** mini 为 after 时，弹出后过几秒缩（1–600） */
+  miniAfter: number;
 };
 export type GiftRule = {id: string; name: string; icon: string; price: number; votes: number; aff: number};
-export type GiftSet = {votes: boolean; aff: boolean; table: GiftRule[]; other: {votes: number; aff: number}};
+export type GiftSet = {votes: boolean; aff: boolean; table: GiftRule[]; other: {votes: number; aff: number};
+  /** 代表 1 号、2 号选项的礼物 id，必须在 table 里；空 = 没选。两个不能相同 */
+  pick: [string, string]};
 export type Look = {
   name: string;
   /** data:image/... 或空 */
@@ -60,6 +66,8 @@ export type Look = {
   bar: 'left' | 'center' | 'right' | 'off';
   /** 选项框位置 */
   place: 'middle' | 'low';
+  /** 选项框缩小后靠哪边 */
+  side: 'left' | 'right';
   /** 整体大小百分比 70–130 */
   scale: number;
   showQuestion: boolean;
@@ -107,6 +115,8 @@ export type VoteRun = {
   /** choose 阶段等主播选的原因 */
   why: '' | 'tie' | 'none';
   winner: Side;
+  /** 主播想不想缩到旁边。时间到了照样保留，画面那边用的是 OverlayState 里算好的 small */
+  small: boolean;
 };
 /** 下一步：接下来可能弹出的卡片，最接近的排前面 */
 export type Next = {
@@ -150,13 +160,18 @@ export type Links = {
   obs: number;
   sim: boolean;
 };
-export type AppSet = {theme: 'light' | 'dark' | 'system'; room: string; current: string; port: number};
-export type AppInfo = {set: AppSet; version: string; desktop: boolean; overlayUrl: string; /** 端口被占用等需要告诉用户的话 */ notice: string};
+export type AppSet = {theme: 'light' | 'dark' | 'system'; room: string; current: string; port: number; guided: boolean};
+export type AppInfo = {set: AppSet; version: string; desktop: boolean; overlayUrl: string; /** 端口被占用等需要告诉用户的话 */ notice: string; /** 正在新手练习中 */ guiding: boolean};
 
+export type OverlayGift = {name: string; icon: string};
 /** 给 OBS 画面的全部内容；不含观众名字、直播间号、提醒 */
 export type OverlayState = {
   look: Look; aff: number; floor: number;
-  vote: (Omit<VoteRun, 'card' | 'people' | 'held' | 'why'> & {question: string; options: [string, string]}) | null;
+  vote: (Omit<VoteRun, 'card' | 'people' | 'held' | 'why'> & {question: string; options: [string, string];
+    /** 代表两个选项的礼物；没选、礼物加票关了、或这种礼物算 0 票时为 null */
+    gifts: [OverlayGift | null, OverlayGift | null];
+    /** 弹幕投票开着 */
+    chat: boolean}) | null;
   /** 结局名字；没走到或关闭显示时为空 */
   ending: string;
 };
@@ -210,6 +225,8 @@ export type Commands = {
   /** 收起：取消当前投票，不算结果 */
   'run.hide': [{}, void];
   'run.pause': [{on: boolean}, void];
+  /** 选项卡缩到旁边 / 回到中间 */
+  'run.small': [{on: boolean}, void];
   'run.extend': [{seconds: number}, void];
   /** 提前结束，马上按现在的票数算 */
   'run.finish': [{}, void];
@@ -230,6 +247,11 @@ export type Commands = {
 
   /** 绿底备用窗口 */
   'window.green': [{on: boolean}, void];
+
+  /** 新手练习：切到独立练习工程 */
+  'guide.start': [{}, void];
+  /** 结束练习（或跳过教程）：恢复原工程并记下已看过 */
+  'guide.end': [{}, void];
 };
 export type Cmd = keyof Commands;
 export type Request<C extends Cmd = Cmd> = {id: number; cmd: C; args: Commands[C][0]};

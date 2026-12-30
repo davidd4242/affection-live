@@ -251,7 +251,9 @@
   "once": true,
   "grace": 8,
   "tie": 15,
-  "floor": 20
+  "floor": 20,
+  "mini": "after",
+  "miniAfter": 5
  },
  "gift": {
   "votes": true,
@@ -293,7 +295,11 @@
   "other": {
    "votes": 0,
    "aff": 0
-  }
+  },
+  "pick": [
+   "31036",
+   "35534"
+  ]
  },
  "look": {
   "name": "跨年搭档",
@@ -308,6 +314,7 @@
   "barColor": "#d4aba6",
   "bar": "left",
   "place": "middle",
+  "side": "right",
   "scale": 100,
   "showQuestion": true,
   "showEnd": true,

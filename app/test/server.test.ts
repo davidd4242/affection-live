@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
 import type { AddressInfo } from 'node:net';
@@ -500,7 +500,7 @@ describe('本机服务与总装', () => {
             { id: 'w-bad', from: 'card-custom-1', option: 1, to: 'missing-card' },
           ],
         },
-        vote: { danmaku: true, seconds: 1, once: true, grace: 0, tie: 0, floor: 10 },
+        vote: { danmaku: true, seconds: 1, once: true, grace: 0, tie: 0, floor: 10, mini: 'button', miniAfter: 3 },
         gift: {
           votes: true,
           aff: true,
@@ -515,6 +515,7 @@ describe('本机服务与总装', () => {
             },
           ],
           other: { votes: 0, aff: 0 },
+          pick: ['', ''],
         },
       });
 
@@ -802,7 +803,7 @@ describe('本机服务与总装', () => {
           ],
           wires: [{ id: 'w1', from: 'q1', option: 0, to: 'e1' }],
         },
-        vote: { danmaku: true, seconds: 45, once: true, grace: 5, tie: 10, floor: 15 },
+        vote: { danmaku: true, seconds: 45, once: true, grace: 5, tie: 10, floor: 15, mini: 'after', miniAfter: 6 },
         gift: {
           votes: true,
           aff: true,
@@ -817,12 +818,14 @@ describe('本机服务与总装', () => {
             },
           ],
           other: { votes: 1, aff: 0 },
+          pick: ['101', ''],
         },
         look: {
           ...curProj.look,
           name: '角色甲',
           c1: '#112233',
           c2: '#445566',
+          side: 'left',
           scale: 110,
         },
       });
@@ -939,10 +942,14 @@ describe('本机服务与总装', () => {
         grace: 5,
         tie: 10,
         floor: 15,
+        mini: 'after',
+        miniAfter: 6,
       });
       assert.equal(p2.gift.table[0].name, '小星星');
+      assert.deepEqual(p2.gift.pick, ['101', '']);
       assert.equal(p2.look.name, '角色甲');
       assert.equal(p2.look.c1, '#112233');
+      assert.equal(p2.look.side, 'left');
     } finally {
       await consoleClient?.close();
       await obs?.close();
@@ -1173,6 +1180,8 @@ describe('本机服务与总装', () => {
         ['run.pick', { side: 3 }],
         ['run.extend', { seconds: 0 }],
         ['run.pause', { on: 'yes' }],
+        ['run.small', { on: 'yes' }],
+        ['run.small', {}],
         ['sim.start', { speed: -5 }],
         ['sim.say', { side: 0 }],
         ['sim.gift', { gift: '', count: 1 }],
@@ -1191,6 +1200,46 @@ describe('本机服务与总装', () => {
       assert.equal(shell.greenCalls.length, 1);
       assert.equal(shell.greenCalls[0].on, true);
       assert.equal(shell.greenCalls[0].url, `${core.overlayUrl}?bg=green`);
+
+      // run.small 正常调用推送 run 与 overlay，且 project.patch 校验 pick 指向已删除礼物
+      const pInit = (consoleClient.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      const patchWait = consoleClient.waitPush('project', (m) => m.project.id === pInit.id);
+      await consoleClient.call('project.patch', {
+        gift: {
+          votes: true,
+          aff: true,
+          table: [
+            { id: 'keep1', name: '保留礼', icon: 'https://example.com/k.png', price: 10, votes: 5, aff: 0 },
+          ],
+          other: { votes: 0, aff: 0 },
+          pick: ['keep1', 'deleted-gift'],
+        },
+        vote: { ...pInit.vote, mini: 'button', miniAfter: 5 },
+        look: { ...pInit.look, side: 'left' },
+      });
+      const patchedMsg = await patchWait;
+      assert.deepStrictEqual(patchedMsg.project.gift.pick, ['keep1', '']);
+      assert.equal(patchedMsg.project.look.side, 'left');
+
+      const askCardId = pInit.story.cards.find((c) => c.kind === 'ask')!.id;
+      const popWait = consoleClient.waitPush('run', (m) => m.run.vote?.card === askCardId);
+      await consoleClient.call('run.pop', { card: askCardId });
+      const popped = await popWait;
+      assert.equal(popped.run.vote?.small, false);
+
+      const smallRunWait = consoleClient.waitPush('run', (m) => m.run.vote?.small === true);
+      const smallOvWait = consoleClient.waitPush('overlay', (m) => m.overlay.vote?.small === true);
+      await consoleClient.call('run.small', { on: true });
+      const smallRun = await smallRunWait;
+      const smallOv = await smallOvWait;
+      assert.equal(smallRun.run.vote?.small, true);
+      assert.equal(smallOv.overlay.vote?.small, true);
+      assert.deepStrictEqual(smallOv.overlay.vote?.gifts, [
+        { name: '保留礼', icon: 'https://example.com/k.png' },
+        null,
+      ]);
+      assert.equal(smallOv.overlay.vote?.chat, true);
+      await consoleClient.call('run.hide', {});
 
       // 工程复制、改名、删除
       const p1 = (consoleClient.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
@@ -1807,6 +1856,356 @@ describe('本机服务与总装', () => {
       } finally {
         await env.cleanup();
       }
+    }
+  });
+
+  test('新手教程：独立练习工程、开播拒绝、重复 start、没练习时 end、原工程与设置逐字不变', async () => {
+    const env = await createTempEnv();
+    const clock = createFakeClock();
+    const shell = makeFakeShell();
+    let core: Core | null = null;
+    let c1: ConsoleClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        { ...makeIdleDeps(), clock },
+      );
+
+      c1 = await connectConsole(core.port, core.token);
+      const initApp = c1.initial[1] as Extract<ConsolePush, { type: 'app' }>;
+      const initProj = (c1.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      assert.equal(initApp.app.set.guided, false);
+      assert.equal(initApp.app.guiding, false);
+
+      // 1. 没在练习时调 guide.end：不报错，只记下 guided=true
+      const guidedWait = c1.waitPush('app', (m) => m.app.set.guided === true);
+      await c1.call('guide.end', {});
+      const afterSkipApp = await guidedWait;
+      assert.equal(afterSkipApp.app.set.guided, true);
+      assert.equal(afterSkipApp.app.guiding, false);
+
+      // 给原工程写入自定义设置、外观和进度，并落盘
+      await c1.call('app.set', { theme: 'dark', room: '88888' });
+      await c1.call('project.patch', {
+        title: '主播正式剧情',
+        look: { ...initProj.look, name: '正式角色', barColor: '#123456' },
+      });
+      await c1.call('run.start', {});
+      await c1.call('run.aff', { set: 42 });
+      // 开播中调用 guide.start 必须拒绝
+      const blocked: Reply = await c1.callRaw('guide.start', {});
+      assert.equal(blocked.ok, false);
+      assert.equal(blocked.error, '先停止直播，再开始练习');
+
+      // 弹一次卡片走完一步进度，让 path / done 非空，再停止直播并等 300ms 合并落盘
+      await c1.call('run.pop', { card: 'a' });
+      await c1.call('run.pick', { side: 1 });
+      clock.advance(5000);
+      await c1.call('run.stop', {});
+      // 让 store 的 300ms 真实定时器落盘
+      await new Promise<void>((r) => setTimeout(r, 400));
+
+      const origFilePath = join(env.dataDir, 'projects', `${initProj.id}.json`);
+      const settingsFilePath = join(env.dataDir, 'settings.json');
+      const origProjDiskBefore = await readFile(origFilePath, 'utf8');
+      const settingsDiskBefore = await readFile(settingsFilePath, 'utf8');
+
+      const cSnapBefore = await connectConsole(core.port, core.token);
+      const runBefore = (cSnapBefore.initial[4] as Extract<ConsolePush, { type: 'run' }>).run;
+      await cSnapBefore.close();
+      assert.equal(runBefore.aff, 47);
+      assert.deepStrictEqual(runBefore.path, [{ card: 'a', option: 0 }]);
+
+      // 先开模拟观众，确认 guide.start 会先把它停掉
+      await c1.call('sim.start', { speed: 5 });
+
+      // 2. guide.start 进入练习
+      const guideAppWait = c1.waitPush('app', (m) => m.app.guiding === true);
+      const guideProjWait = c1.waitPush('project', (m) => m.project.title === '新手练习');
+      await c1.call('guide.start', {});
+      const guideApp = await guideAppWait;
+      const guideProj = (await guideProjWait).project;
+      assert.equal(guideApp.app.guiding, true);
+      assert.equal(guideProj.title, '新手练习');
+      assert.equal(guideProj.vote.seconds, 20);
+      assert.equal(guideProj.gift.table.length, 2);
+
+      // 模拟观众被先停掉，且工程列表不含练习工程
+      const cCheck = await connectConsole(core.port, core.token);
+      const listDuringGuide = (cCheck.initial[2] as Extract<ConsolePush, { type: 'list' }>).list;
+      const linksDuringGuide = (cCheck.initial[5] as Extract<ConsolePush, { type: 'links' }>).links;
+      await cCheck.close();
+      assert.equal(linksDuringGuide.sim, false);
+      assert.equal(listDuringGuide.some((p) => p.id === guideProj.id || p.title === '新手练习'), false);
+
+      // 练习工程不能被导出
+      const expRes: Reply = await c1.callRaw('project.export', { id: guideProj.id, kind: 'project' });
+      assert.equal(expRes.ok, false);
+
+      // 在练习工程里做各种修改与操作
+      await c1.call('project.patch', {
+        title: '被改过的练习',
+        look: { ...guideProj.look, name: '练习角色' },
+      });
+      await c1.call('run.start', {});
+      await c1.call('run.aff', { set: 80 });
+      await c1.call('sim.start', { speed: 5 });
+
+      // 3. 重复 guide.start：从头来一份全新练习工程，且仍记住原工程
+      const restartGuideWait = c1.waitPush(
+        'project',
+        (m) => m.project.title === '新手练习' && m.project.id !== guideProj.id,
+      );
+      await c1.call('guide.start', {});
+      const guideProj2 = (await restartGuideWait).project;
+      assert.equal(guideProj2.title, '新手练习');
+      assert.equal(guideProj2.progress.aff, 10);
+      await c1.call('sim.start', { speed: 5 });
+      await c1.call('run.pop', { card: 'a' });
+
+      // 4. guide.end 结束练习：停投票和模拟观众、删练习工程、打开原工程
+      const endAppWait = c1.waitPush('app', (m) => m.app.guiding === false);
+      const backProjWait = c1.waitPush('project', (m) => m.project.id === initProj.id);
+      const backRunWait = c1.waitPush('run', (m) => m.run.aff === 47 && m.run.vote === null);
+      await c1.call('guide.end', {});
+      await endAppWait;
+      const backProj = (await backProjWait).project;
+      const backRun = (await backRunWait).run;
+
+      assert.equal(backProj.id, initProj.id);
+      assert.equal(backProj.title, '主播正式剧情');
+      assert.equal(backRun.on, false);
+      assert.equal(backRun.vote, null);
+      assert.equal(backRun.aff, 47);
+      assert.deepStrictEqual(backRun.path, [{ card: 'a', option: 0 }]);
+
+      // 模拟观众已停、工程列表仍无练习工程
+      const cAfter = await connectConsole(core.port, core.token);
+      assert.equal((cAfter.initial[5] as Extract<ConsolePush, { type: 'links' }>).links.sim, false);
+      assert.equal(
+        (cAfter.initial[2] as Extract<ConsolePush, { type: 'list' }>).list.some(
+          (p) => p.title === '新手练习',
+        ),
+        false,
+      );
+      await cAfter.close();
+
+      // 练习前后磁盘上的用户工程文件与设置文件逐字相同
+      await new Promise<void>((r) => setTimeout(r, 400));
+      const origProjDiskAfter = await readFile(origFilePath, 'utf8');
+      const settingsDiskAfter = await readFile(settingsFilePath, 'utf8');
+      assert.equal(origProjDiskAfter, origProjDiskBefore);
+      assert.equal(settingsDiskAfter, settingsDiskBefore);
+    } finally {
+      await c1?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('新手教程：真实弹幕礼物不进练习，直播间不断开，外部 OBS 保持原工程空闲而中控台预览照常更新', async () => {
+    const env = await createTempEnv();
+    const clock = createFakeClock();
+    const shell = makeFakeShell();
+    let roomEvents: RoomEvents | null = null;
+    let disconnectCount = 0;
+    let core: Core | null = null;
+    let c1: ConsoleClient | null = null;
+    let obs: OverlayClient | null = null;
+    let obsLate: OverlayClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        {
+          ...makeIdleDeps(),
+          clock,
+          createRoom: (events) => {
+            roomEvents = events;
+            return {
+              async connect(roomId) {
+                events.state('on', '', `直播间 ${roomId}`);
+              },
+              disconnect() {
+                disconnectCount += 1;
+              },
+            };
+          },
+        },
+      );
+
+      c1 = await connectConsole(core.port, core.token);
+      const origProj = (c1.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      await c1.call('project.patch', {
+        look: { ...origProj.look, name: '原角色名' },
+      });
+      await c1.call('run.aff', { set: 33 });
+      await c1.call('room.connect', { room: '66666' });
+
+      obs = await connectOverlay(core.port);
+      const obsInit = obs.pushes[0];
+      assert.equal(obsInit?.type, 'overlay');
+      assert.equal(obsInit.overlay.look.name, '原角色名');
+      assert.equal(obsInit.overlay.aff, 33);
+      assert.equal(obsInit.overlay.vote, null);
+      const obsCountBefore = obs.pushes.length;
+
+      // 进入练习
+      await c1.call('guide.start', {});
+      assert.equal(disconnectCount, 0);
+
+      // 练习期间新连进来的外部 OBS 也看到原工程空闲状态
+      obsLate = await connectOverlay(core.port);
+      const obsLateInit = obsLate.pushes[0];
+      assert.equal(obsLateInit?.type, 'overlay');
+      assert.equal(obsLateInit.overlay.look.name, '原角色名');
+      assert.equal(obsLateInit.overlay.aff, 33);
+      assert.equal(obsLateInit.overlay.vote, null);
+
+      // 练习里改外观、开播、弹投票进入 vote 阶段
+      const practiceProj = (
+        await connectConsole(core.port, core.token).then(async (tmp) => {
+          const p = (tmp.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+          await tmp.close();
+          return p;
+        })
+      );
+      const consoleOvWait = c1.waitPush(
+        'overlay',
+        (m) => m.overlay.look.name === '练习临时名',
+      );
+      await c1.call('project.patch', {
+        look: { ...practiceProj.look, name: '练习临时名' },
+      });
+      // 中控台小预览照常显示练习内容
+      await consoleOvWait;
+
+      const voteWait = c1.waitPush('run', (m) => m.run.vote?.phase === 'vote');
+      await c1.call('run.pop', { card: 'a' });
+      clock.advance(1000);
+      await voteWait;
+
+      // 直播间收到真实弹幕和真实礼物 -> 不能进练习投票
+      roomEvents!.event({ kind: 'chat', uid: 'real-1', name: '真观众', text: '1', sim: false });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'real-1',
+        name: '真观众',
+        tid: 'rt-1',
+        gift: 'guide-g1',
+        giftName: '小花花',
+        count: 2,
+        box: '',
+        sim: false,
+      });
+      clock.advance(200);
+
+      // 模拟观众发 1 -> 练习投票正常计票
+      const simVoteWait = c1.waitPush('run', (m) => m.run.vote?.votes[0] === 1);
+      await c1.call('sim.say', { side: 1 });
+      clock.advance(200);
+      const afterSim = await simVoteWait;
+      assert.deepStrictEqual(afterSim.run.vote?.votes, [1, 0]);
+      assert.equal(afterSim.run.vote?.people, 1);
+
+      // 整个练习期间，外部 OBS 绝不出现练习内容（无投票、无练习名字、无练习 fx）
+      for (const msg of [...obs.pushes.slice(obsCountBefore), ...obsLate.pushes]) {
+        assert.notEqual(msg.type, 'fx');
+        if (msg.type === 'overlay') {
+          assert.equal(msg.overlay.vote, null);
+          assert.equal(msg.overlay.look.name, '原角色名');
+          assert.equal(msg.overlay.aff, 33);
+        }
+      }
+
+      // 结束练习后直播间依然连着且没断过，外部 OBS 恢复推送原工程状态
+      const obsBeforeEnd = obs.pushes.length;
+      await c1.call('guide.end', {});
+      const deadline = Date.now() + 2000;
+      while (obs.pushes.length <= obsBeforeEnd && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const restored = obs.pushes.at(-1);
+      assert.equal(restored?.type, 'overlay');
+      assert.equal(restored.overlay.look.name, '原角色名');
+      assert.equal(restored.overlay.aff, 33);
+      assert.equal(disconnectCount, 0);
+    } finally {
+      await obsLate?.close();
+      await obs?.close();
+      await c1?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('新手教程：练习中途关掉软件/崩溃后重启自动清理，回到原工程且不丢内容', async () => {
+    const env = await createTempEnv();
+    const shell = makeFakeShell();
+    let core1: Core | null = null;
+    let core2: Core | null = null;
+    let c1: ConsoleClient | null = null;
+    let c2: ConsoleClient | null = null;
+
+    try {
+      core1 = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        makeIdleDeps(),
+      );
+      c1 = await connectConsole(core1.port, core1.token);
+      const origProj = (c1.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      await c1.call('project.patch', {
+        title: '重要原工程',
+        look: { ...origProj.look, name: '原角色' },
+      });
+      await c1.call('run.aff', { set: 28 });
+      await new Promise<void>((r) => setTimeout(r, 400));
+
+      const origFile = join(env.dataDir, 'projects', `${origProj.id}.json`);
+      const settingsFile = join(env.dataDir, 'settings.json');
+      const origBefore = await readFile(origFile, 'utf8');
+      const setBefore = await readFile(settingsFile, 'utf8');
+
+      // 开始练习并在练习里大改一通，但不调用 guide.end，直接关闭模拟崩溃
+      await c1.call('guide.start', {});
+      await c1.call('run.start', {});
+      await c1.call('run.aff', { set: 99 });
+      await c1.close();
+      c1 = null;
+      await core1.close();
+      core1 = null;
+
+      // 重新启动
+      core2 = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        makeIdleDeps(),
+      );
+      c2 = await connectConsole(core2.port, core2.token);
+      const app2 = (c2.initial[1] as Extract<ConsolePush, { type: 'app' }>).app;
+      const list2 = (c2.initial[2] as Extract<ConsolePush, { type: 'list' }>).list;
+      const proj2 = (c2.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      const run2 = (c2.initial[4] as Extract<ConsolePush, { type: 'run' }>).run;
+
+      assert.equal(app2.guiding, false);
+      assert.equal(app2.set.guided, false);
+      assert.equal(proj2.id, origProj.id);
+      assert.equal(proj2.title, '重要原工程');
+      assert.equal(proj2.look.name, '原角色');
+      assert.equal(run2.aff, 28);
+      assert.equal(list2.length, 1);
+      assert.equal(list2[0].id, origProj.id);
+
+      const diskFiles = (await readdir(join(env.dataDir, 'projects'))).filter((f) => f.endsWith('.json'));
+      assert.deepStrictEqual(diskFiles, [`${origProj.id}.json`]);
+      assert.equal(await readFile(origFile, 'utf8'), origBefore);
+      assert.equal(await readFile(settingsFile, 'utf8'), setBefore);
+    } finally {
+      await c1?.close();
+      await c2?.close();
+      await core1?.close();
+      await core2?.close();
+      await env.cleanup();
     }
   });
 });

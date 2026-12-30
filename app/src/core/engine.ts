@@ -6,6 +6,7 @@ import type {
   GiftRule,
   Log,
   Next,
+  OverlayGift,
   OverlayState,
   Phase,
   Progress,
@@ -39,6 +40,7 @@ type ActiveVote = {
   paused: '' | 'user' | 'offline';
   why: '' | 'tie' | 'none';
   winner: Side;
+  small: boolean;
   tieExtended: boolean;
   resultApplied: boolean;
   /** 投票期间主播用 goto 指定的下一张，本次结果生效时优先保留 */
@@ -188,6 +190,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
   let vote: ActiveVote | null = null;
   let phaseTimer: unknown = null;
   let resultAffTimer: unknown = null;
+  let miniTimer: unknown = null;
   let gapTimer: unknown = null;
   let inGap = false;
 
@@ -233,6 +236,13 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     if (resultAffTimer !== null) {
       clock.clearTimeout(resultAffTimer);
       resultAffTimer = null;
+    }
+  };
+
+  const clearMiniTimer = () => {
+    if (miniTimer !== null) {
+      clock.clearTimeout(miniTimer);
+      miniTimer = null;
     }
   };
 
@@ -292,6 +302,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       paused: vote.paused,
       why: vote.why,
       winner: vote.winner,
+      small: vote.small,
     };
   };
 
@@ -370,6 +381,13 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     canUndo: undoStack.length > 0,
   });
 
+  const resolveOverlayGift = (id: string): OverlayGift | null => {
+    if (!project.gift.votes || !id) return null;
+    const rule = giftMap.get(id);
+    if (!rule || rule.votes <= 0) return null;
+    return {name: rule.name, icon: rule.icon};
+  };
+
   const buildOverlay = (): OverlayState => {
     const v = buildVoteRun(clock.now());
     let overlayVote: OverlayState['vote'] = null;
@@ -384,8 +402,14 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         at: v.at,
         paused: v.paused,
         winner: v.winner,
+        small: v.small && (v.phase === 'ask' || v.phase === 'vote'),
         question: card ? card.title : '',
         options: card && card.options.length >= 2 ? [card.options[0].text, card.options[1].text] : ['', ''],
+        gifts: [
+          resolveOverlayGift(project.gift.pick[0]),
+          resolveOverlayGift(project.gift.pick[1]),
+        ],
+        chat: project.vote.danmaku,
       };
     }
     const endCard = progress.over ? cardMap.get(progress.over) : undefined;
@@ -610,6 +634,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
 
   const startAskPhase = (card: Card) => {
     clearVoteTimers();
+    clearMiniTimer();
     clearGapTimer();
     const voteSec = card.seconds > 0 ? card.seconds : project.vote.seconds;
     const voteMs = Math.max(0, voteSec) * 1000;
@@ -626,6 +651,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       paused: '',
       why: '',
       winner: 0,
+      small: project.vote.mini === 'start',
       tieExtended: false,
       resultApplied: false,
       gotoTarget: null,
@@ -638,6 +664,18 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         enterVote(vote.left, false);
       }
     }, TIMING.ask);
+
+    if (project.vote.mini === 'after') {
+      const miniMs = Math.max(0, project.vote.miniAfter) * 1000;
+      miniTimer = clock.setTimeout(() => {
+        miniTimer = null;
+        if (disposed || !vote) return;
+        if (vote.phase !== 'ask' && vote.phase !== 'vote') return;
+        if (vote.small) return;
+        vote.small = true;
+        emitState(true);
+      }, miniMs);
+    }
   };
 
   const enterVote = (durationMs: number, resetTotal: boolean) => {
@@ -843,6 +881,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
   const finishResultPhase = () => {
     if (disposed || !vote || vote.phase !== 'result') return;
     clearVoteTimers();
+    clearMiniTimer();
     vote = null;
     emitState(true);
     startGap();
@@ -915,6 +954,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     if (!vote) return;
     const prev = vote;
     clearVoteTimers();
+    clearMiniTimer();
     clearGiftFxPending();
     vote = null;
     if (!prev.resultApplied) {
@@ -960,17 +1000,29 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     const giftAff = project.gift.aff && runOn ? Math.round(e.count * rule.aff) : 0;
     const text = `${e.giftName} ×${e.count}`;
 
+    let pickSide: Side = 0;
+    if (rule.id) {
+      if (rule.id === project.gift.pick[0]) pickSide = 1;
+      else if (rule.id === project.gift.pick[1]) pickSide = 2;
+    }
+
     let side: Side = 0;
     let tag: Log['tag'] = '';
     let voteChanged = false;
 
     if (giftVotes > 0 && vote) {
-      const res = vote.tally.gift(e.uid, giftVotes, text);
-      side = res.side;
-      if (res.held) {
-        tag = 'held';
-      } else if (res.side === 1 || res.side === 2) {
-        emitGiftFx(res.side, giftVotes, text);
+      if (pickSide === 1 || pickSide === 2) {
+        vote.tally.pickGift(e.uid, pickSide, giftVotes);
+        side = pickSide;
+        emitGiftFx(pickSide, giftVotes, text);
+      } else {
+        const res = vote.tally.gift(e.uid, giftVotes, text);
+        side = res.side;
+        if (res.held) {
+          tag = 'held';
+        } else if (res.side === 1 || res.side === 2) {
+          emitGiftFx(res.side, giftVotes, text);
+        }
       }
       voteChanged = true;
     } else if (giftVotes === 0 && giftAff === 0) {
@@ -1000,6 +1052,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
   const engine: Engine = {
     load(p: Project) {
       clearVoteTimers();
+      clearMiniTimer();
       clearGapTimer();
       clearGiftFxPending();
       giftFxTimes = [];
@@ -1050,6 +1103,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         const currentCard = cardMap.get(vote.card);
         if (!currentCard || currentCard.kind !== 'ask' || currentCard.options.length < 2) {
           clearVoteTimers();
+          clearMiniTimer();
           clearGiftFxPending();
           vote = null;
           cancelledVote = true;
@@ -1134,6 +1188,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     stop() {
       if (disposed || !runOn) return;
       runOn = false;
+      clearMiniTimer();
       clearGapTimer();
       if (vote) {
         cancelActiveVoteForHide();
@@ -1147,6 +1202,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       if (disposed) return;
       pushUndo(false);
       clearVoteTimers();
+      clearMiniTimer();
       clearGapTimer();
       clearGiftFxPending();
       vote = null;
@@ -1169,6 +1225,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       if (disposed || undoStack.length === 0) return;
       lastUndoWasAffect = false;
       clearVoteTimers();
+      clearMiniTimer();
       clearGapTimer();
       clearGiftFxPending();
       vote = null;
@@ -1283,6 +1340,14 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       }
     },
 
+    small(on: boolean) {
+      if (disposed || !vote) return;
+      clearMiniTimer();
+      if (vote.small === on) return;
+      vote.small = on;
+      emitState(true);
+    },
+
     extend(seconds: number) {
       if (disposed || !vote || !Number.isFinite(seconds) || seconds <= 0) return;
       const addMs = seconds * 1000;
@@ -1333,6 +1398,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     dispose() {
       disposed = true;
       clearVoteTimers();
+      clearMiniTimer();
       clearGapTimer();
       clearGiftFxPending();
       runThrottle.cancel();

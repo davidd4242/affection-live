@@ -37,7 +37,7 @@ export interface Engine {
   start(): void; stop(): void; restart(): void; undo(): void;
   affect(p: {add?: number; set?: number}): void;
   pop(card: string): void; goto(card: string): void; hide(): void;
-  pause(on: boolean): void; extend(seconds: number): void; finish(): void; pick(side: 1 | 2): void;
+  pause(on: boolean): void; small(on: boolean): void; extend(seconds: number): void; finish(): void; pick(side: 1 | 2): void;
   /** 当前的完整状态，给刚连上的窗口用 */
   snapshot(): {run: Run; overlay: OverlayState; log: Log[]};
   dispose(): void;
@@ -45,7 +45,7 @@ export interface Engine {
 export type CreateEngine = (events: EngineEvents, clock: Clock) => Engine;
 
 // ───────── store.ts ─────────
-export type Saved = {theme: 'light' | 'dark' | 'system'; room: string; current: string; port: number};
+export type Saved = {theme: 'light' | 'dark' | 'system'; room: string; current: string; port: number; guided: boolean};
 export interface Store {
   /** 没有任何工程时自动建一个“示例剧情” */
   init(): Promise<void>;

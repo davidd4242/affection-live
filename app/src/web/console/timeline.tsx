@@ -67,6 +67,15 @@ export function Timeline() {
   }, [project.id]);
   useEffect(() => { setSel([]); if (size.w) go(fitted(size)); }, [project.id]);
   useEffect(() => { if (locked) setSel([]); }, [locked]);
+  useEffect(() => {
+    const onGuide = (ev: Event) => {
+      const d = (ev as CustomEvent<{sel?: string[]; fit?: boolean}>).detail ?? {};
+      if (d.sel !== undefined) setSel(d.sel);
+      if (d.fit && root.current) go(fitted({w: root.current.clientWidth, h: root.current.clientHeight}));
+    };
+    addEventListener('tl-guide', onGuide);
+    return () => removeEventListener('tl-guide', onGuide);
+  }, [project.id]);
 
   // ───── 鼠标和手指 ─────
   const down = (e: PE) => {
@@ -138,7 +147,7 @@ export function Timeline() {
     <div className="now" aria-hidden style={{transform: `translateX(${sx(run.aff)}px)`}}><b>{run.aff}</b></div>
     <div className="world" style={{transform: `translate(${view.x}px,${view.y}px) scale(${view.k})`}}>
       <svg className="wires" width="1" height="1" aria-hidden>
-        {story.wires.map(w => { const e = endsOf(story, w, at); return e && <g key={w.id} className={(hot === w.id ? 'hot ' : '') + (sel.includes(w.from) || sel.includes(w.to) ? 'near' : '')}>
+        {story.wires.map(w => { const e = endsOf(story, w, at); return e && <g key={w.id} data-wire={w.id} className={(hot === w.id ? 'hot ' : '') + (sel.includes(w.from) || sel.includes(w.to) ? 'near' : '')}>
           <path className="hit" d={curve(...e)} onPointerEnter={() => !drag && !locked && show(w)} onPointerLeave={hide}/><path className="ln" d={curve(...e)}/><circle cx={e[1].x} cy={e[1].y} r="3.5"/></g>; })}
         {cut.map(({w, e}) => <g key={'c' + w.id} className="cut"><path pathLength={1} d={curve(...e)}/><path pathLength={1} d={back(...e)}/></g>)}
         {drag?.k === 'wire' && by(drag.from) && <path className="ln new" d={wireFrom(drag.from, drag.o, drag.over && by(drag.over) ? entry(drag.over) : drag.p)}/>}

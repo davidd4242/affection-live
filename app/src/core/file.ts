@@ -222,6 +222,11 @@ export function validateVote(raw: unknown): VoteSet {
     grace: isFiniteNum(raw.grace) ? clampInt(raw.grace, 0, 60) : def.grace,
     tie: isFiniteNum(raw.tie) ? clampInt(raw.tie, 0, 600) : def.tie,
     floor: isFiniteNum(raw.floor) ? clampInt(raw.floor, 0, 10000) : def.floor,
+    mini:
+      raw.mini === 'start' || raw.mini === 'after' || raw.mini === 'button'
+        ? raw.mini
+        : def.mini,
+    miniAfter: isFiniteNum(raw.miniAfter) ? clampInt(raw.miniAfter, 1, 600) : def.miniAfter,
   };
 }
 
@@ -258,6 +263,18 @@ export function validateGift(raw: unknown): GiftSet {
   }
 
   const rawOther = isRecord(raw.other) ? raw.other : {};
+  let pick: [string, string] = ['', ''];
+  if (
+    Array.isArray(raw.pick) &&
+    raw.pick.length === 2 &&
+    typeof raw.pick[0] === 'string' &&
+    typeof raw.pick[1] === 'string'
+  ) {
+    const p0 = seenIds.has(raw.pick[0]) ? raw.pick[0] : '';
+    const p1Raw = seenIds.has(raw.pick[1]) ? raw.pick[1] : '';
+    const p1 = p0 !== '' && p0 === p1Raw ? '' : p1Raw;
+    pick = [p0, p1];
+  }
   return {
     votes: typeof raw.votes === 'boolean' ? raw.votes : def.votes,
     aff: typeof raw.aff === 'boolean' ? raw.aff : def.aff,
@@ -266,6 +283,7 @@ export function validateGift(raw: unknown): GiftSet {
       votes: isFiniteNum(rawOther.votes) ? clampInt(rawOther.votes, 0, 100000) : def.other.votes,
       aff: isFiniteNum(rawOther.aff) ? clampInt(rawOther.aff, -100, 100) : def.other.aff,
     },
+    pick,
   };
 }
 
@@ -288,6 +306,7 @@ export function validateLook(raw: unknown): Look {
         ? raw.bar
         : def.bar,
     place: raw.place === 'middle' || raw.place === 'low' ? raw.place : def.place,
+    side: raw.side === 'left' || raw.side === 'right' ? raw.side : def.side,
     scale: isFiniteNum(raw.scale) ? clampInt(raw.scale, 70, 130) : def.scale,
     showQuestion: typeof raw.showQuestion === 'boolean' ? raw.showQuestion : def.showQuestion,
     showEnd: typeof raw.showEnd === 'boolean' ? raw.showEnd : def.showEnd,
@@ -432,6 +451,8 @@ export function exportFile(
       grace: p.vote.grace,
       tie: p.vote.tie,
       floor: p.vote.floor,
+      mini: p.vote.mini,
+      miniAfter: p.vote.miniAfter,
     };
     file.gift = {
       votes: p.gift.votes,
@@ -445,6 +466,7 @@ export function exportFile(
         aff: g.aff,
       })),
       other: { votes: p.gift.other.votes, aff: p.gift.other.aff },
+      pick: [p.gift.pick[0], p.gift.pick[1]],
     };
     file.look = {
       name: p.look.name,
@@ -459,6 +481,7 @@ export function exportFile(
       barColor: p.look.barColor,
       bar: p.look.bar,
       place: p.look.place,
+      side: p.look.side,
       scale: p.look.scale,
       showQuestion: p.look.showQuestion,
       showEnd: p.look.showEnd,

@@ -34,3 +34,4 @@
 @media(max-width:700px){.mini,.belt .rng{display:none}.belt output{width:38px}.insp{left:10px;right:10px;top:auto;bottom:10px;width:auto;max-height:56%}.dockbar{left:8px;top:44px;translate:none}.navi{left:8px;bottom:8px}.help{left:8px;bottom:56px}}
 .lockbar{position:absolute;left:50%;top:78px;translate:-50% 0;display:flex;align-items:center;gap:8px;padding:4px 5px 4px 12px;font-size:13px}.lockbar svg{color:var(--tx3)}.locked .card .port{display:none}.locked .card{cursor:inherit}
 .insp .ln2>.fld:not(.num){flex:1;width:auto;min-width:0}.insp input::placeholder{color:var(--tx3)}
+.guide-wire .cv:not(.locked) .card .port,.guide-wire .cv:not(.locked) .card .port.used:not(:hover){opacity:1;scale:1;background:var(--raise);color:var(--tx2);box-shadow:0 0 0 .5px var(--line)}

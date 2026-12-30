@@ -27,6 +27,7 @@ type Voter = {
   giftVotes: number;
   heldText: string;
   heldCount: number;
+  counted: boolean;
 };
 
 export class Tally {
@@ -55,13 +56,16 @@ export class Tally {
   vote(uid: string, side: 1 | 2): ChatTallyResult {
     let v = this.#voters.get(uid);
     if (!v) {
-      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0};
+      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
       this.#voters.set(uid, v);
     }
 
     if (v.side === 0) {
       v.side = side;
-      this.#people += 1;
+      if (!v.counted) {
+        v.counted = true;
+        this.#people += 1;
+      }
       this.#counts[side - 1] += 1;
       const released = v.giftVotes;
       let releasedText = '';
@@ -99,7 +103,7 @@ export class Tally {
   gift(uid: string, votes: number, text: string): GiftTallyResult {
     let v = this.#voters.get(uid);
     if (!v) {
-      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0};
+      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
       this.#voters.set(uid, v);
     }
     v.giftVotes += votes;
@@ -111,6 +115,19 @@ export class Tally {
     }
     this.#counts[v.side - 1] += votes;
     return {side: v.side, held: false};
+  }
+
+  pickGift(uid: string, side: 1 | 2, votes: number): void {
+    let v = this.#voters.get(uid);
+    if (!v) {
+      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
+      this.#voters.set(uid, v);
+    }
+    if (!v.counted) {
+      v.counted = true;
+      this.#people += 1;
+    }
+    this.#counts[side - 1] += votes;
   }
 }
 
@@ -139,7 +156,7 @@ export function lookupGiftRule(
   other: GiftSet['other'],
   giftId: string,
   boxId: string,
-): {votes: number; aff: number} {
+): {id: string; votes: number; aff: number} {
   if (giftId) {
     const byGift = table.get(giftId);
     if (byGift) return byGift;
@@ -148,5 +165,5 @@ export function lookupGiftRule(
     const byBox = table.get(boxId);
     if (byBox) return byBox;
   }
-  return other;
+  return {id: '', votes: other.votes, aff: other.aff};
 }

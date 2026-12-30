@@ -28,7 +28,8 @@ import { startLocalServer } from './server.ts';
 import type { LocalServer } from './server.ts';
 import { createSim } from './sim.ts';
 import { createStore as defaultCreateStore } from './store.ts';
-import type { AppInfo, Links, Project } from '../shared/types.ts';
+import { defGift, defLook, defProgress, defVote, sampleStory } from '../shared/defaults.ts';
+import type { AppInfo, Links, OverlayState, Project } from '../shared/types.ts';
 
 const PORT_RETRY_STEPS = 20;
 const AUTH_RETRY_MS = 30_000;
@@ -174,6 +175,11 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   let authRetryTimer: unknown = null;
   let cookieWriteQueue: Promise<void> = Promise.resolve();
 
+  let guiding = false;
+  let guideOriginId = '';
+  let guideFrozenOverlay: OverlayState | null = null;
+  let guideSeq = 0;
+
   const buildAppInfo = (): AppInfo => ({
     set: store.settings(),
     version: o.shell.version,
@@ -181,6 +187,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
     overlayUrl,
     // 存盘出错与端口变动同时存在时，优先展示存盘提示
     notice: saveNotice || portNotice,
+    guiding,
   });
 
   const buildLinks = (): Links => ({
@@ -236,14 +243,18 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
     },
     overlay(overlay) {
       server?.broadcastConsole({ type: 'overlay', overlay });
-      server?.broadcastOverlay({ type: 'overlay', overlay });
+      if (!guiding) {
+        server?.broadcastOverlay({ type: 'overlay', overlay });
+      }
     },
     log(items, reset) {
       server?.broadcastConsole({ type: 'log', items, reset });
     },
     fx(fx) {
       server?.broadcastConsole({ type: 'fx', fx });
-      server?.broadcastOverlay({ type: 'fx', fx });
+      if (!guiding) {
+        server?.broadcastOverlay({ type: 'fx', fx });
+      }
     },
     progress(p) {
       currentProject = {
@@ -251,7 +262,9 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         updated: clock.now(),
         progress: structuredClone(p),
       };
-      store.put(currentProject);
+      if (!guiding) {
+        store.put(currentProject);
+      }
     },
   };
 
@@ -261,6 +274,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   const feedSafely = (e: LiveEvent): void => {
     try {
       if (!isValidLiveEvent(e)) return;
+      if (guiding && !e.sim) return;
       engine.feed(e);
     } catch {
       // 单条坏数据不能影响进程，也不能断开直播间
@@ -358,11 +372,12 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
 
   const resumeEngineOnline = (): void => {
     engineOffline = false;
-    engine.online(true);
+    if (!guiding) engine.online(true);
   };
 
   const roomEvents: RoomEvents = {
     event(e) {
+      if (guiding) return;
       feedSafely(e);
     },
     state(state, message, title) {
@@ -386,7 +401,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
       } else if (state === 'retry' || state === 'off' || state === 'error') {
         if (wasEverOn && !intentionalDisconnect && !engineOffline) {
           engineOffline = true;
-          engine.online(false);
+          if (!guiding) engine.online(false);
         }
       }
 
@@ -411,6 +426,26 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   } catch {
     // 读取失败时按未登录启动，不阻断服务
   }
+
+  const createPracticeProject = (): Project => {
+    const story = sampleStory();
+    return {
+      id: `guide-${++guideSeq}`,
+      title: '新手练习',
+      updated: clock.now(),
+      story,
+      vote: { ...defVote(), seconds: 20 },
+      gift: {
+        ...defGift(),
+        table: [
+          { id: 'guide-g1', name: '小花花', icon: '', price: 1, votes: 5, aff: 1 },
+          { id: 'guide-g2', name: '小星星', icon: '', price: 10, votes: 10, aff: 2 },
+        ],
+      },
+      look: defLook(),
+      progress: defProgress(story.start),
+    };
+  };
 
   const openProject = async (target: Project): Promise<void> => {
     const wasSim = sim.running;
@@ -460,6 +495,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         }
 
         case 'project.open': {
+          if (guiding) throw new Error('请先结束新手练习');
           const id = expectString(args.id, '找不到这个工程');
           const target = store.get(id);
           await openProject(target);
@@ -524,10 +560,12 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
             gift: nextGift,
             look: nextLook,
           };
-          store.put(currentProject);
+          if (!guiding) {
+            store.put(currentProject);
+          }
           engine.update(currentProject);
           broadcastProject(clientId);
-          if (listChanged) broadcastList();
+          if (!guiding && listChanged) broadcastList();
           return;
         }
 
@@ -553,6 +591,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         }
 
         case 'project.import': {
+          if (guiding) throw new Error('请先结束新手练习');
           const text = expectString(args.text, '文件打不开，请重新发一次');
           const parsed = readFile(text);
           const created = store.create(parsed.title, parsed.data);
@@ -618,6 +657,12 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         case 'run.pause': {
           if (typeof args.on !== 'boolean') throw new Error('暂停参数不对');
           engine.pause(args.on);
+          return;
+        }
+
+        case 'run.small': {
+          if (typeof args.on !== 'boolean') throw new Error('缩放参数不对');
+          engine.small(args.on);
           return;
         }
 
@@ -816,6 +861,62 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           return;
         }
 
+        case 'guide.start': {
+          if (!guiding && engine.snapshot().run.on) {
+            throw new Error('先停止直播，再开始练习');
+          }
+          const wasSim = sim.running;
+          sim.stop();
+          if (!guiding) {
+            await store.flush();
+            guideOriginId = currentProject.id;
+            guideFrozenOverlay = { ...structuredClone(engine.snapshot().overlay), vote: null };
+            guiding = true;
+            server?.broadcastOverlay({
+              type: 'overlay',
+              overlay: structuredClone(guideFrozenOverlay),
+            });
+          }
+          currentProject = createPracticeProject();
+          if (engineOffline) {
+            engine.online(true);
+          }
+          broadcastApp();
+          broadcastProject('');
+          engine.load(currentProject);
+          if (wasSim) broadcastLinks();
+          return;
+        }
+
+        case 'guide.end': {
+          if (!store.settings().guided) {
+            await store.saveSettings({ guided: true });
+          }
+          if (!guiding) {
+            broadcastApp();
+            return;
+          }
+          const wasSim = sim.running;
+          sim.stop();
+          const targetId = guideOriginId;
+          guiding = false;
+          guideOriginId = '';
+          guideFrozenOverlay = null;
+
+          const list = store.list();
+          const restoreId =
+            targetId && list.some((p) => p.id === targetId) ? targetId : list[0].id;
+          currentProject = store.get(restoreId);
+          broadcastApp();
+          broadcastProject('');
+          engine.load(currentProject);
+          if (engineOffline) {
+            engine.online(false);
+          }
+          if (wasSim) broadcastLinks();
+          return;
+        }
+
         default:
           throw new Error('不支持这个操作');
       }
@@ -850,7 +951,10 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
               overlay: snap.overlay,
             };
           },
-          getOverlay: () => engine.snapshot().overlay,
+          getOverlay: () =>
+            guiding && guideFrozenOverlay
+              ? structuredClone(guideFrozenOverlay)
+              : engine.snapshot().overlay,
           onCommand: handleCommand,
           onObsChange: (count) => {
             if (count === obsCount) return;

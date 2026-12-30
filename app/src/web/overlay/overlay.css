@@ -47,8 +47,16 @@
 .txt{position:relative;z-index:4;display:flex;flex-direction:column;height:100%;padding:30px 38px;text-shadow:0 1px 8px rgba(0,0,0,.28)}.txt .top{display:flex;justify-content:space-between;align-items:center}
 .no{display:grid;place-items:center;width:62px;height:62px;border-radius:18px;background:#fff;color:var(--c);font-size:40px;font-weight:600;line-height:1;text-shadow:none}
 .cnt b{font-size:60px;line-height:1;font-weight:500;font-variant-numeric:tabular-nums;letter-spacing:-.02em}.cnt small{margin-left:8px;font-size:30px;opacity:.86}
-.txt strong{margin-top:auto;font-size:52px;line-height:1.2;font-weight:600;overflow-wrap:anywhere}.txt p{margin:8px 0 0;font-size:32px;opacity:.92}
+.txt strong{margin-top:auto;font-size:52px;line-height:1.2;font-weight:600;overflow-wrap:anywhere}.txt p{display:flex;align-items:center;gap:10px;margin:8px 0 0;font-size:32px;white-space:nowrap;opacity:.95}.txt p[hidden]{display:none}.txt p span{flex:none}
+.txt p :is(i,b){display:none}.txt p[data-gift=true] i{display:grid;place-items:center;flex:none;width:44px;height:44px}.txt p[data-gift=true] b{display:block;overflow:hidden;font-weight:600;text-overflow:ellipsis}
+.txt p svg{width:36px;fill:none;stroke:#fff;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}.txt p img{display:none;width:44px;height:44px;object-fit:contain}.txt p.pic img{display:block}.txt p.pic svg{display:none}
 [data-layout=column] .txt{display:grid;grid-template-columns:62px minmax(0,1fr) auto;grid-template-rows:1fr auto 1fr;column-gap:30px;align-items:center;padding:0 40px}[data-layout=column] .top{display:contents}[data-layout=column] .no{grid-area:1/1/4/2}[data-layout=column] .cnt{grid-area:1/3/4/4}[data-layout=column] strong{grid-area:2/2;margin:-34px 0 0;white-space:nowrap}[data-layout=column] .txt p{grid-area:2/2;margin:72px 0 0;font-size:28px}
+
+/* 缩到旁边：卡片还是那两张，整体缩小、上下叠放；说明文字反过来放大，手机上也看得清 */
+[data-small=true] .deck{left:auto;right:44px;top:270px;bottom:auto;width:600px;gap:22px;transform:scale(calc(var(--scale)*.66));transform-origin:100% 40%}[data-small=true][data-side=left] .deck{right:auto;left:44px;transform-origin:0 40%}
+[data-small=true] .opts{flex-direction:column;gap:22px}[data-small=true] .ask{width:600px;justify-content:space-between;gap:16px}
+[data-small=true] .ask h3{display:grid;align-items:center;flex:1;min-width:0;height:auto;min-height:108px;padding:14px 30px;line-height:1.25;white-space:normal;overflow-wrap:anywhere}[data-small=true][data-ask=false] .ask{justify-content:flex-end}[data-small=true][data-ask=false] .ask h3{display:none}
+[data-small=true] .txt p{font-size:39px}
 
 /* 玻璃皮肤：网页看不到 OBS 里后面的画面，折射做不了，用高光和描边做出质感 */
 [data-skin=glass] .tank{background:linear-gradient(160deg,rgba(255,255,255,.34),rgba(255,255,255,.06) 42%,rgba(255,255,255,.14)),var(--t);box-shadow:inset 0 0 40px rgba(255,255,255,.16)}
