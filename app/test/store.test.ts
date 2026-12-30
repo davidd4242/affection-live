@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Store } from '../src/core/api.ts';
-import { DEFAULT_PORT, LIMITS } from '../src/shared/defaults.ts';
+import { DEFAULT_PORT, LIMITS, defLook, newProject } from '../src/shared/defaults.ts';
 import { createStore } from '../src/core/store.ts';
 
 const execFileAsync = promisify(execFile);
@@ -346,6 +346,75 @@ test('重启后复用已有备份时间戳，10 分钟内不覆盖刚备好的�
     await readFile(join(dir, 'projects', 'backup', `${p.id}.json`), 'utf8'),
   );
   assert.equal(backupRaw.title, '原版');
+});
+
+test('旧存档缺少 barStyle 与 barColor 时正常打开，补上默认值且保留其他外观与设置', async (t) => {
+  const dir = await makeTempDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const projectsDir = join(dir, 'projects');
+  await mkdir(projectsDir, { recursive: true });
+
+  const base = newProject('oldproj01', '旧版存档工程');
+  base.updated = 1_700_000_123_456;
+  base.vote = { danmaku: false, seconds: 45, once: false, grace: 5, tie: 10, floor: 8 };
+  base.gift = {
+    votes: false,
+    aff: true,
+    table: [{ id: 'g1', name: '小花', icon: 'https://example.com/g.png', price: 5, votes: 2, aff: 1 }],
+    other: { votes: 1, aff: 0 },
+  };
+  base.progress = {
+    aff: 35,
+    wait: ['b'],
+    done: ['a'],
+    asked2: [],
+    path: [{ card: 'a', option: 0 }],
+    over: '',
+  };
+  const legacyLook = {
+    name: '旧档角色',
+    avatar: 'data:image/png;base64,AAAA',
+    c1: '#112233',
+    c2: '#445566',
+    base: 80,
+    fill: 'right' as const,
+    layout: 'column' as const,
+    skin: 'glass' as const,
+    bar: 'right' as const,
+    place: 'low' as const,
+    scale: 115,
+    showQuestion: false,
+    showEnd: false,
+    speed: 'fast' as const,
+  };
+  const legacyDisk = { ...base, look: legacyLook };
+  await writeFile(join(projectsDir, 'oldproj01.json'), JSON.stringify(legacyDisk, null, 1), 'utf8');
+
+  const store = createStore(dir);
+  await store.init();
+
+  // 没有被判成坏文件，也没有误建示例剧情
+  const entries = await readdir(projectsDir);
+  assert.equal(entries.some((f) => f.includes('.坏的-')), false);
+  assert.deepStrictEqual(
+    store.list().map((item) => item.id),
+    ['oldproj01'],
+  );
+
+  const loaded = store.get('oldproj01');
+  const def = defLook();
+  assert.deepStrictEqual(loaded.look, {
+    ...legacyLook,
+    barStyle: def.barStyle,
+    barColor: def.barColor,
+  });
+  assert.equal(loaded.title, '旧版存档工程');
+  assert.equal(loaded.updated, 1_700_000_123_456);
+  assert.deepStrictEqual(loaded.vote, base.vote);
+  assert.deepStrictEqual(loaded.gift, base.gift);
+  assert.deepStrictEqual(loaded.progress, base.progress);
+  assert.deepStrictEqual(loaded.story, base.story);
 });
 
 describe('写盘失败报错、5 秒自动重试、remove 取消重试与不阻塞退出', { concurrency: true }, () => {

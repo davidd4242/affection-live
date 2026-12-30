@@ -281,6 +281,8 @@ export function validateLook(raw: unknown): Look {
     fill: raw.fill === 'up' || raw.fill === 'right' ? raw.fill : def.fill,
     layout: raw.layout === 'row' || raw.layout === 'column' ? raw.layout : def.layout,
     skin: raw.skin === 'soft' || raw.skin === 'glass' ? raw.skin : def.skin,
+    barStyle: raw.barStyle === 'top' || raw.barStyle === 'card' ? raw.barStyle : def.barStyle,
+    barColor: validateColor(raw.barColor, def.barColor),
     bar:
       raw.bar === 'left' || raw.bar === 'center' || raw.bar === 'right' || raw.bar === 'off'
         ? raw.bar
@@ -453,6 +455,8 @@ export function exportFile(
       fill: p.look.fill,
       layout: p.look.layout,
       skin: p.look.skin,
+      barStyle: p.look.barStyle,
+      barColor: p.look.barColor,
       bar: p.look.bar,
       place: p.look.place,
       scale: p.look.scale,

@@ -7,7 +7,7 @@ export const TIMING = {ask: 1000, result: 3200, resultAff: 1100, gap: 1200};
 
 export const defVote = (): VoteSet => ({danmaku: true, seconds: 60, once: true, grace: 8, tie: 15, floor: 20});
 export const defGift = (): GiftSet => ({votes: true, aff: true, table: [], other: {votes: 0, aff: 0}});
-export const defLook = (): Look => ({name: '角色名', avatar: '', c1: '#e5404b', c2: '#1b78f2', base: 65, fill: 'up', layout: 'row', skin: 'soft', bar: 'left', place: 'middle', scale: 100, showQuestion: true, showEnd: true, speed: 'normal'});
+export const defLook = (): Look => ({name: '角色名', avatar: '', c1: '#e5404b', c2: '#1b78f2', base: 65, fill: 'up', layout: 'row', skin: 'soft', barStyle: 'top', barColor: '#d4aba6', bar: 'left', place: 'middle', scale: 100, showQuestion: true, showEnd: true, speed: 'normal'});
 export const defProgress = (aff = 0): Progress => ({aff, wait: [], done: [], asked2: [], path: [], over: ''});
 
 const ask = (id: string, when: 'rise' | 'fall', value: number, y: number, title: string, options: [Option, Option], more: Partial<Card> = {}): Card => ({id, kind: 'ask', when, value, x: 0, y, title, note: '', options, again: false, seconds: 0, ...more});

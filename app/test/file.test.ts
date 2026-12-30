@@ -35,6 +35,8 @@ const makeRichProject = (): Project => {
     fill: 'right',
     layout: 'column',
     skin: 'glass',
+    barStyle: 'card',
+    barColor: '#223344',
     bar: 'right',
     place: 'low',
     scale: 115,
@@ -466,6 +468,8 @@ test('readFile 导入旧版 v2：start 去掉且含入线的起手卡进 wait、
   assert.equal(look?.avatar, PNG_DATA);
   assert.equal(look?.c1, def.c1);
   assert.equal(look?.c2, def.c2);
+  assert.equal(look?.barStyle, def.barStyle);
+  assert.equal(look?.barColor, def.barColor);
   assert.equal(look?.showQuestion, false);
   assert.equal(look?.place, 'low');
 
@@ -622,4 +626,63 @@ test('readFile 超过大小上限拒绝，且卡片与礼物条目按 LIMITS 截
   const res = readFile(JSON.stringify(raw));
   assert.equal(res.data.story.cards.length, LIMITS.cards);
   assert.equal(res.data.gift?.table.length, LIMITS.gifts);
+});
+
+test('validateLook 校验 barStyle 与 barColor', () => {
+  const def = defLook();
+
+  // 合法值原样保留
+  assert.equal(validateLook({ barStyle: 'top' }).barStyle, 'top');
+  assert.equal(validateLook({ barStyle: 'card' }).barStyle, 'card');
+  assert.equal(validateLook({ barColor: '#12abEF' }).barColor, '#12abEF');
+  assert.equal(validateLook({ barColor: '#000000' }).barColor, '#000000');
+
+  // barStyle 非法值与缺字段回到默认
+  assert.equal(validateLook({}).barStyle, def.barStyle);
+  assert.equal(validateLook({ barStyle: 'xxx' }).barStyle, def.barStyle);
+  assert.equal(validateLook({ barStyle: 123 }).barStyle, def.barStyle);
+
+  // barColor 非法值与缺字段回到默认
+  assert.equal(validateLook({}).barColor, def.barColor);
+  assert.equal(validateLook({ barColor: 'xxx' }).barColor, def.barColor);
+  assert.equal(validateLook({ barColor: 123 }).barColor, def.barColor);
+  assert.equal(validateLook({ barColor: 'red' }).barColor, def.barColor);
+  assert.equal(validateLook({ barColor: '#fff' }).barColor, def.barColor);
+  assert.equal(validateLook({ barColor: 'javascript:1' }).barColor, def.barColor);
+});
+
+test('exportFile 与 readFile 往返保留 barStyle 与 barColor，模板导出不含 look', () => {
+  const p = makeRichProject();
+  p.look.barStyle = 'card';
+  p.look.barColor = '#3a7b9c';
+
+  const exp = exportFile(p, 'project');
+  const raw = JSON.parse(exp.text);
+  assert.equal(raw.look.barStyle, 'card');
+  assert.equal(raw.look.barColor, '#3a7b9c');
+
+  const imp = readFile(exp.text);
+  assert.equal(imp.data.look?.barStyle, 'card');
+  assert.equal(imp.data.look?.barColor, '#3a7b9c');
+  assert.deepStrictEqual(imp.data.look, p.look);
+
+  const tpl = exportFile(p, 'template');
+  assert.equal('look' in JSON.parse(tpl.text), false);
+  assert.equal(readFile(tpl.text).data.look, undefined);
+});
+
+test('readFile 导入缺少 barStyle 与 barColor 的旧 v3 整个工程文件，补默认值且其他外观不变', () => {
+  const p = makeRichProject();
+  const exp = exportFile(p, 'project');
+  const raw = JSON.parse(exp.text);
+  const { barStyle: _s, barColor: _c, ...legacyLook } = raw.look;
+  raw.look = legacyLook;
+
+  const imp = readFile(JSON.stringify(raw));
+  const def = defLook();
+  assert.deepStrictEqual(imp.data.look, {
+    ...legacyLook,
+    barStyle: def.barStyle,
+    barColor: def.barColor,
+  });
 });

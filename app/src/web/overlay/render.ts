@@ -9,6 +9,8 @@ const WAVE = 'M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0';
 const opt = (n: number) => `<div class="opt o${n}"><div class="tank"><div class="fill"><svg class="wave" viewBox="0 0 1200 28" preserveAspectRatio="none"><path d="${WAVE}V28H0z"/><path class="crest" d="${WAVE}"/></svg></div></div>
   <div class="txt"><div class="top"><b class="no">${n}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong></strong><p>发送弹幕 ${n}，投 ${n} 号选项</p></div></div>`;
 const HTML = `<div class="aff"><div class="ava">${HEART}</div><div class="who"><span></span><b></b></div><div class="bar"><i></i></div></div>
+  <div class="strip"></div><div class="hud"><div class="face">${HEART}</div><div class="cap nm"><span></span></div>
+    <div class="cap num"><div class="tube"><i></i></div><em>${HEART}</em><b><span></span><small>/100</small></b><u><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg></u></div></div>
   <div class="deck"><div class="ask"><h3></h3><div class="ring"><svg viewBox="0 0 36 36"><circle cx="18" cy="18" r="15.9155"/><circle class="go" cx="18" cy="18" r="15.9155" pathLength="100"/></svg><b></b></div></div><div class="opts">${opt(1)}${opt(2)}</div></div>
   <div class="fin"><i>${HEART}</i><b></b></div>`;
 
@@ -19,6 +21,7 @@ const ease = (from: number, to: number, dt: number, tau: number) => { const x = 
 const rgb = (hex: string) => [1, 3, 5].map(i => parseInt(hex.slice(i, i + 2), 16));
 const glassy = (hex: string, a: number) => `rgba(${rgb(hex).join(',')},${a.toFixed(3)})`;
 const lighter = (hex: string, k: number) => `rgb(${rgb(hex).map(x => Math.round(x + (255 - x) * k)).join(',')})`;
+const darker = (hex: string, k: number) => `rgb(${rgb(hex).map(x => Math.round(x * (1 - k))).join(',')})`;
 /** 字太多时缩小，直到放得下 */
 function fit(el: HTMLElement, max: number, min: number, room: () => boolean) {
   let n = max; el.style.fontSize = n + 'px';
@@ -28,12 +31,12 @@ function fit(el: HTMLElement, max: number, min: number, room: () => boolean) {
 export function mountOverlay(host: HTMLElement): Overlay {
   const ov = document.createElement('div'); ov.className = 'ov boot'; ov.style.visibility = 'hidden'; ov.dataset.phase = 'idle'; ov.innerHTML = HTML; host.append(ov);
   const $ = <T extends Element = HTMLElement>(q: string) => ov.querySelector(q) as T;
-  const aff = $('.aff'), ava = $('.ava'), who = $('.who span'), val = $('.who b'), bar = $('.bar i'), title = $('.ask h3'), ring = $('.ring'), go = $<SVGCircleElement>('.go'), secs = $('.ring b'), fin = $('.fin'), finText = $('.fin b');
+  const aff = $('.aff'), ava = $('.ava'), who = $('.who span'), val = $('.who b'), bar = $('.bar i'), title = $('.ask h3'), ring = $('.ring'), go = $<SVGCircleElement>('.go'), secs = $('.ring b'), hud = $('.hud'), face = $('.face'), nick = $('.nm span'), num = $('.num'), hval = $('.num b span'), tube = $('.tube i'), fin = $('.fin'), finText = $('.fin b');
   const opts = [$('.o1'), $('.o2')], fills = opts.map(o => o.querySelector('.fill') as HTMLElement), nums = opts.map(o => o.querySelector('.cnt b') as HTMLElement), names = opts.map(o => o.querySelector('strong') as HTMLElement);
   const cur = {f: [0, 0], v: [0, 0], aff: -1, left: 0};
   /** 样式和第一份状态都到了才露面，免得先闪一下空的选项框；那几帧不做过渡 */
   let boot = 1;
-  let s: OverlayState | null = null, fresh = true, raf = 0, last = performance.now(), textKey = '', avatar = '', finTimer = 0, ended = '';
+  let s: OverlayState | null = null, fresh = true, raf = 0, last = performance.now(), textKey = '', nickKey = '', avatar = '', finTimer = 0, ended = '';
   /** 只在变了的时候写页面，空闲时几乎不占资源 */
   const seen = new Map<Element, Record<string, string>>();
   const text = (el: Element, v: string) => { if (el.textContent !== v) el.textContent = v; };
@@ -45,13 +48,15 @@ export function mountOverlay(host: HTMLElement): Overlay {
     text(title, v.question); fit(title, 54, 30, () => title.scrollWidth <= 1180);
     names.forEach((n, i) => { const wide = s!.look.layout === 'column'; text(n, v.options[i]); fit(n, wide ? 48 : 52, 26, () => n.scrollHeight <= (wide ? 62 : 128) && n.scrollWidth <= n.clientWidth + 1); });
   };
+  /** 横条里的名字：先缩小，再放不下才用省略号 */
+  const naming = () => { const k = s!.look.name + s!.look.barStyle; if (k === nickKey) return; nickKey = k; text(nick, s!.look.name); fit(nick, 34, 24, () => nick.scrollWidth <= nick.clientWidth + 1); };
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
-    if (boot && s && getComputedStyle(ov).position === 'absolute' && ++boot > 3) { boot = 0; ov.classList.remove('boot'); ov.style.visibility = ''; textKey = ''; if (s.vote) words(); }
+    if (boot && s && getComputedStyle(ov).position === 'absolute' && ++boot > 3) { boot = 0; ov.classList.remove('boot'); ov.style.visibility = ''; textKey = nickKey = ''; naming(); if (s.vote) words(); }
     const dt = Math.min(.1, (now - last) / 1000); last = now; if (!s) return;
     const v = s.vote, sp = SPEED[s.look.speed];
     if (cur.aff < 0) cur.aff = s.aff;
-    cur.aff = ease(cur.aff, s.aff, dt, .26 * sp); css(bar, 'transform', `translateX(${(cur.aff - 100).toFixed(2)}%)`); text(val, String(Math.round(cur.aff)));
+    cur.aff = ease(cur.aff, s.aff, dt, .26 * sp); const at = `translateX(${(cur.aff - 100).toFixed(2)}%)`, n = String(Math.round(cur.aff)); css(bar, 'transform', at); css(tube, 'transform', at); text(val, n); text(hval, n);
     if (!v) return;
     const sum = Math.max(v.votes[0] + v.votes[1], s.floor, 1);
     for (const i of [0, 1]) {
@@ -76,10 +81,11 @@ export function mountOverlay(host: HTMLElement): Overlay {
     state(n) {
       s = n; const l = n.look, v = n.vote;
       ov.dataset.phase = v ? v.phase : 'idle'; ov.dataset.win = String(v?.winner ?? 0); ov.dataset.hold = String(!!v?.paused);
-      Object.assign(ov.dataset, {dir: l.fill, skin: l.skin, layout: l.layout, place: l.place, bar: l.bar, ask: String(l.showQuestion)});
+      Object.assign(ov.dataset, {dir: l.fill, skin: l.skin, layout: l.layout, place: l.place, bar: l.bar, style: l.barStyle, ask: String(l.showQuestion)});
       css(ov, '--c1', l.c1); css(ov, '--c2', l.c2); for (const [i, c] of [[1, l.c1], [2, l.c2]] as const) { css(ov, '--t' + i, glassy(c, l.base / 100 * (l.skin === 'glass' ? .72 : 1))); css(ov, '--l' + i, lighter(c, .18)); } css(ov, '--scale', String(l.scale / 100)); css(ov, '--sp', String(SPEED[l.speed]));
-      text(who, l.name);
-      if (avatar !== l.avatar) { avatar = l.avatar; ava.style.backgroundImage = avatar ? `url("${avatar}")` : ''; ava.classList.toggle('pic', !!avatar); }
+      css(ov, '--s0', glassy(l.barColor, .88)); css(ov, '--s1', darker(l.barColor, .2)); css(ov, '--s2', lighter(l.barColor, .5));
+      text(who, l.name); naming();
+      if (avatar !== l.avatar) { avatar = l.avatar; for (const a of [ava, face]) { a.style.backgroundImage = avatar ? `url("${avatar}")` : ''; a.classList.toggle('pic', !!avatar); } }
       if (v) words();
       // 结局亮相几秒就退开，不挡住后面的画面；刚打开页面时已经走到的结局不再演一次
       if (fresh) { fresh = false; ended = n.ending; }
@@ -87,7 +93,10 @@ export function mountOverlay(host: HTMLElement): Overlay {
     },
     fx(f) {
       if (f.type === 'gift' && s?.vote) pop(opts[f.side - 1], '+' + f.votes, 'gift', -70);
-      if (f.type === 'aff' && f.delta && s?.look.bar !== 'off') pop(aff, (f.delta > 0 ? '+' : '−') + Math.abs(f.delta), f.delta > 0 ? 'rise' : 'fall', -50);
+      if (f.type === 'aff' && f.delta && s && s.look.bar !== 'off') {
+        const top = s.look.barStyle === 'top'; pop(top ? num : aff, (f.delta > 0 ? '+' : '−') + Math.abs(f.delta), f.delta > 0 ? 'rise' : 'fall', top ? -10 : -50);
+        if (top) hud.querySelectorAll('em,u').forEach((e, i) => e.animate([{transform: 'scale(1)'}, {transform: i ? 'scale(1.3) rotate(90deg)' : 'scale(1.28)', offset: .35}, {transform: i ? 'scale(1) rotate(90deg)' : 'scale(1)'}], {duration: 520 * SPEED[s!.look.speed], easing: 'cubic-bezier(.3,.8,.4,1)'}));
+      }
     },
     dispose() { cancelAnimationFrame(raf); clearTimeout(finTimer); ov.remove(); },
   };

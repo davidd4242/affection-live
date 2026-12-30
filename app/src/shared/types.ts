@@ -52,6 +52,10 @@ export type Look = {
   fill: 'up' | 'right';
   layout: 'row' | 'column';
   skin: 'soft' | 'glass';
+  /** 好感条样式：top = 贴着画面顶端的横条，圆形大头像探出来；card = 角落里的小卡片 */
+  barStyle: 'top' | 'card';
+  /** 横条和胶囊的颜色，只给 top 用 */
+  barColor: string;
   /** 好感条位置 */
   bar: 'left' | 'center' | 'right' | 'off';
   /** 选项框位置 */

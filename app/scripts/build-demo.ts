@@ -1,5 +1,5 @@
 // 生成示范剧情：node scripts/build-demo.ts → ../示范/示范剧情-跨年夜.json
-import {mkdirSync, writeFileSync} from 'node:fs';
+import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {newProject} from '../src/shared/defaults.ts';
 import type {Card, GiftRule, Option} from '../src/shared/types.ts';
 import {exportFile, readFile} from '../src/core/file.ts';
@@ -31,7 +31,7 @@ const p = newProject('demo', '跨年夜', {
 p.vote.seconds = 30;
 // 编号和电池数是 B 站的通用礼物，哪个直播间都能送
 p.gift.table = [gift('31036', '小花花', 1, 1, 0), gift('35534', '打call', 2, 2, 0), gift('35520', '比心', 10, 10, 1), gift('30606', '泡泡机', 50, 50, 3)];
-p.look = {...p.look, name: '跨年搭档', c1: '#e8505b', c2: '#3b7cf5', skin: 'glass'};
+p.look = {...p.look, name: '跨年搭档', c1: '#e8505b', c2: '#3b7cf5', skin: 'glass', avatar: 'data:image/png;base64,' + readFileSync('../示范/示范头像.png').toString('base64')};
 
 const {text} = exportFile(p, 'project'); readFile(text);
 mkdirSync('../示范', {recursive: true}); writeFileSync('../示范/示范剧情-跨年夜.json', text); console.log('示范剧情写好了');
