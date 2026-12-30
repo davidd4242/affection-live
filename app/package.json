@@ -1,6 +1,6 @@
 {
   "name": "affection-live",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "直播好感度互动软件",
   "main": "dist/main.cjs",
   "scripts": {},
@@ -8,7 +8,9 @@
   "dependencies": {
     "@astryxdesign/core": "^0.7.36",
     "@astryxdesign/theme-neutral": "^0.7.36",
+    "@fontsource/geist-mono": "^6.0.2",
     "@stylexjs/stylex": "^0.19.2",
+    "lucide-react": "^1.97.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "ws": "^8.23.4"
