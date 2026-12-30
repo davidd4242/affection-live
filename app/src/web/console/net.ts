@@ -20,7 +20,7 @@ let ws: WebSocket | null = null, seq = 0, wait = 300;
 const waiting = new Map<number, {ok: (v: never) => void; no: (e: Error) => void}>();
 function connect() {
   const s = ws = new WebSocket(`ws://${location.host}/ws/console?token=${encodeURIComponent(token)}`);
-  s.onopen = () => { wait = 300; put({up: true}); flush(); };
+  s.onopen = () => { wait = 300; put({up: true}); };
   s.onmessage = e => {
     const m = JSON.parse(e.data) as ConsolePush | Reply;
     if ('re' in m) { const w = waiting.get(m.re); waiting.delete(m.re); m.ok ? w?.ok(m.data as never) : w?.no(new Error(m.error)); return; }
@@ -29,7 +29,10 @@ function connect() {
       case 'app': return put({app: m.app});
       case 'list': return put({list: m.list});
       // 自己刚改的内容会原样传回来；这时手上可能已经有更新的改动，不能用旧的盖掉
-      case 'project': if (m.by && m.by === world.client && m.project.id === world.project?.id) return; dirty = {}; return put({project: m.project});
+      case 'project': if (m.by && m.by === world.client && m.project.id === world.project?.id) return; 
+        // 重连时先收到旧内容：把断线期间没发出去的改动补上去再发
+        if (!m.by && m.project.id === world.project?.id && Object.keys(dirty).length) { put({project: {...m.project, ...dirty}}); return flush(); }
+        dirty = {}; return put({project: m.project});
       case 'run': return put({run: m.run});
       case 'links': return put({links: m.links});
       case 'log': return put({log: (m.reset ? m.items : [...m.items, ...(world.log ?? [])]).slice(0, LIMITS.log)});

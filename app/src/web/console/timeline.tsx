@@ -56,6 +56,7 @@ export function Timeline() {
       else if (!m && k === 'f') go(fitted({w: root.current!.clientWidth, h: root.current!.clientHeight})); else if (!m && k === 'v') setHand(false); else if (!m && k === 'h') setHand(true);
       else if (locked) return;
       else if (m && k === 'z') { e.preventDefault(); e.shiftKey ? redo() : undo(); }
+      else if (e.ctrlKey && k === 'y') { e.preventDefault(); redo(); }
       else if (m && k === 'a') { e.preventDefault(); setSel(get().project.story.cards.map(c => c.id)); }
       else if (m && k === 'd') { e.preventDefault(); twin(sel); }
       else if ((k === 'delete' || k === 'backspace') && sel.length) { e.preventDefault(); remove(sel); }
