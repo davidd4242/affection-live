@@ -16,6 +16,8 @@ function useLeft(v: VoteRun | null) {
 const icon = (c: Card) => c.kind === 'end' ? Heart : c.when === 'rise' ? TrendingUp : TrendingDown;
 const when = (c: Card) => c.when === 'now' ? '走到就直接到' : `${c.when === 'rise' ? '涨到' : '跌到'} ${c.value}`;
 const need = (n: Next) => n.due ? '马上就弹' : n.need > 0 ? `还差 ${n.need}` : '到了';
+/** 条件已经达到、但被收起过所以不会自己弹：条要满着，提醒主播自己点 */
+const full = (n: Next) => n.need > 0 ? n.progress : 1;
 /** 选了这个选项之后会接到哪里 */
 const leads = (p: Project, card: string, option: number) => p.story.wires.filter(w => w.from === card && w.option === option).map(w => p.story.cards.find(c => c.id === w.to)?.title).filter(Boolean).join('、');
 
@@ -45,9 +47,9 @@ function NextBox({run, project}: {run: Run; project: Project}) {
     {over ? <div className="none"><i><I of={Heart} size={20}/></i><b>{over.title}</b>{over.note && <span className="note"><I of={Bell} size={13}/>{over.note}</span>}</div>
       : !list.length ? <div className="none"><span>后面没有卡片了。点下面任何一张卡片，可以让它弹出来。</span></div>
       : <ul className="nexts">{list.slice(0, 3).map(({n, c}, i) => <li key={c.id} className={(c.kind === 'end' ? 'end' : c.when) + (i ? '' : ' first')} data-next={c.id}>
-        <span className="ic"><I of={icon(c)}/></span><div><b>{c.title}</b><small>{when(c)}{c.when !== 'now' && <em>{need(n)}</em>}</small></div>
+        <span className="ic"><I of={icon(c)}/></span><div><b>{c.title}</b><small>{when(c)}{c.when !== 'now' && <em>{need(n)}{!n.due && !n.need && '，等你点弹出'}</em>}</small></div>
         <Btn sm icon={c.kind === 'end' ? Flag : Play} onClick={() => act('run.pop', {card: c.id})}>{c.kind === 'end' ? '到这里' : '弹出'}</Btn>
-        <s><i style={{transform: `scaleX(${n.progress})`}}/></s>
+        <s><i style={{transform: `scaleX(${full(n)})`}}/></s>
         {c.note && <span className="note"><I of={Bell} size={13}/>{c.note}</span>}</li>)}</ul>}
   </section>;
 }
@@ -107,7 +109,7 @@ function Path({run, project}: {run: Run; project: Project}) {
           className={`card ${c.kind === 'end' ? 'end' : c.when}${cur || fin ? ' cur' : n ? ' nxt' : took !== undefined ? ' did' : ' dim'}`} style={{transform: `translate(${q.x}px,${q.y}px)`, width: CW, height: high(c)}}>
           <header><I of={icon(c)}/><b>{c.title}</b><em>{cur && v ? v.phase === 'vote' ? clock(left) : '' : c.when === 'now' ? '' : c.value}</em></header>
           {c.options.map((o, i) => <div className={'row' + (took === i && !cur ? ' took' : '') + (cur && v!.phase === 'result' ? v!.winner === i + 1 ? ' took' : ' miss' : '')} key={i}>{cur && <s className={'v' + (i + 1)} style={{transform: `scaleX(${v!.votes[i] / sum})`}}/>}<i>{took === i && !cur ? <I of={Check} size={12}/> : i + 1}</i><span>{o.text}</span><em className={o.delta > 0 ? 'up' : o.delta < 0 ? 'dn' : ''}>{cur ? v!.votes[i] + ' 票' : signed(o.delta)}</em></div>)}
-          {n && !cur && c.when !== 'now' && <div className="need"><s><i style={{transform: `scaleX(${n.progress})`}}/></s><b>{need(n)}</b></div>}
+          {n && !cur && c.when !== 'now' && <div className="need"><s><i style={{transform: `scaleX(${full(n)})`}}/></s><b>{need(n)}</b></div>}
           {n && !cur && c.when === 'now' && <div className="need"><b>下一步</b></div>}
         </article>; })}
     </div>

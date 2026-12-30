@@ -6,18 +6,79 @@ const GUARD_NAMES: Record<number, string> = {
   3: '舰长',
 };
 
+const HEX_HASH_RE = /^[0-9a-fA-F]{1,8}$/;
+const DEC_HASH_RE = /^\d+$/;
+const MAX_HASH_UINT32 = 0xffffffff;
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v);
 }
 
-/** 未登录时 B 站会把 uid 给成 0，此时统一回退到用户名以便弹幕和送礼对得上同一人 */
+/** 礼物和上舰消息不带匿名摘要，uid 为 0 时回退到用户名 */
 function resolveUid(rawUid: unknown, name: string): string {
   if (typeof rawUid === 'number') {
-    return Number.isFinite(rawUid) && rawUid > 0 ? String(Math.trunc(rawUid)) : name;
+    return Number.isFinite(rawUid) && Math.trunc(rawUid) > 0 ? String(Math.trunc(rawUid)) : name;
   }
   if (typeof rawUid === 'string') {
     const trimmed = rawUid.trim();
     return trimmed && trimmed !== '0' ? trimmed : name;
+  }
+  return name;
+}
+
+function readPositiveUid(rawUid: unknown): string {
+  if (typeof rawUid === 'number') {
+    return Number.isFinite(rawUid) && Math.trunc(rawUid) > 0 ? String(Math.trunc(rawUid)) : '';
+  }
+  if (typeof rawUid === 'string') {
+    const trimmed = rawUid.trim();
+    if (DEC_HASH_RE.test(trimmed)) {
+      return trimmed.replace(/^0+/, '');
+    }
+  }
+  return '';
+}
+
+function normalizeHexHash(raw: unknown): string {
+  if (typeof raw !== 'string' || !HEX_HASH_RE.test(raw)) return '';
+  // 去掉前导零并转小写，保证与十进制 user_hash 转十六进制后的结果一致
+  return raw.toLowerCase().replace(/^0+/, '');
+}
+
+function readExtraUserHash(meta15: unknown): string {
+  if (!isRecord(meta15) || typeof meta15.extra !== 'string') return '';
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(meta15.extra);
+  } catch {
+    return '';
+  }
+  if (!isRecord(parsed)) return '';
+
+  const raw = parsed.user_hash;
+  let num = 0;
+  if (typeof raw === 'number') {
+    if (!Number.isInteger(raw)) return '';
+    num = raw;
+  } else if (typeof raw === 'string') {
+    if (!DEC_HASH_RE.test(raw)) return '';
+    num = Number(raw);
+  } else {
+    return '';
+  }
+  if (!Number.isSafeInteger(num) || num <= 0 || num > MAX_HASH_UINT32) return '';
+  return num.toString(16);
+}
+
+/** 未登录时 B 站会把弹幕 uid 给成 0 并打码用户名，改用匿名摘要区分同打码名的不同观众，都缺失时再回退用户名 */
+function resolveDanmuUid(info: unknown[], rawUid: unknown, name: string): string {
+  const realUid = readPositiveUid(rawUid);
+  if (realUid) return realUid;
+
+  const meta = info[0];
+  if (Array.isArray(meta)) {
+    const hash = normalizeHexHash(meta[7]) || readExtraUserHash(meta[15]);
+    if (hash) return `h:${hash}`;
   }
   return name;
 }
@@ -49,7 +110,7 @@ export function parseLiveEvent(msg: Record<string, unknown>): LiveEvent | null {
     if (!Array.isArray(user) || user.length < 2) return null;
 
     const name = typeof user[1] === 'string' ? user[1] : String(user[1] ?? '');
-    const uid = resolveUid(user[0], name);
+    const uid = resolveDanmuUid(info, user[0], name);
     return {
       kind: 'chat',
       uid,

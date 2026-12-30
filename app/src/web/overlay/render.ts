@@ -26,11 +26,13 @@ function fit(el: HTMLElement, max: number, min: number, room: () => boolean) {
 }
 
 export function mountOverlay(host: HTMLElement): Overlay {
-  const ov = document.createElement('div'); ov.className = 'ov'; ov.dataset.phase = 'idle'; ov.innerHTML = HTML; host.append(ov);
+  const ov = document.createElement('div'); ov.className = 'ov boot'; ov.style.visibility = 'hidden'; ov.dataset.phase = 'idle'; ov.innerHTML = HTML; host.append(ov);
   const $ = <T extends Element = HTMLElement>(q: string) => ov.querySelector(q) as T;
   const aff = $('.aff'), ava = $('.ava'), who = $('.who span'), val = $('.who b'), bar = $('.bar i'), title = $('.ask h3'), ring = $('.ring'), go = $<SVGCircleElement>('.go'), secs = $('.ring b'), fin = $('.fin'), finText = $('.fin b');
   const opts = [$('.o1'), $('.o2')], fills = opts.map(o => o.querySelector('.fill') as HTMLElement), nums = opts.map(o => o.querySelector('.cnt b') as HTMLElement), names = opts.map(o => o.querySelector('strong') as HTMLElement);
   const cur = {f: [0, 0], v: [0, 0], aff: -1, left: 0};
+  /** 样式和第一份状态都到了才露面，免得先闪一下空的选项框；那几帧不做过渡 */
+  let boot = 1;
   let s: OverlayState | null = null, fresh = true, raf = 0, last = performance.now(), textKey = '', avatar = '', finTimer = 0, ended = '';
   /** 只在变了的时候写页面，空闲时几乎不占资源 */
   const seen = new Map<Element, Record<string, string>>();
@@ -45,6 +47,7 @@ export function mountOverlay(host: HTMLElement): Overlay {
   };
   const frame = (now: number) => {
     raf = requestAnimationFrame(frame);
+    if (boot && s && getComputedStyle(ov).position === 'absolute' && ++boot > 3) { boot = 0; ov.classList.remove('boot'); ov.style.visibility = ''; textKey = ''; if (s.vote) words(); }
     const dt = Math.min(.1, (now - last) / 1000); last = now; if (!s) return;
     const v = s.vote, sp = SPEED[s.look.speed];
     if (cur.aff < 0) cur.aff = s.aff;

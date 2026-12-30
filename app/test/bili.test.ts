@@ -298,6 +298,94 @@ describe('事件转换', () => {
     assert.deepEqual(ev2, { kind: 'chat', uid: '匿名观众', name: '匿名观众', text: '2', sim: false });
   });
 
+  it('DANMU_MSG 未登录匿名摘要：同打码名可区分、双来源与前导零一致、非法回退名字、登录仍用真实 uid', () => {
+    const makeMeta = (hash7: unknown, extra?: unknown): unknown[] => {
+      const m: unknown[] = new Array(16).fill(0);
+      m[7] = hash7;
+      m[15] = extra === undefined ? {} : { extra };
+      return m;
+    };
+
+    // 两个同打码名字但摘要不同的人，得到不同的 uid
+    const p1 = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('a1b2c3d4'), '1', [0, '某***']],
+    });
+    const p2 = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('b5c6d7e8'), '2', [0, '某***']],
+    });
+    assert.equal(p1?.kind, 'chat');
+    assert.equal(p2?.kind, 'chat');
+    assert.equal(p1.uid, 'h:a1b2c3d4');
+    assert.equal(p2.uid, 'h:b5c6d7e8');
+    assert.notEqual(p1.uid, p2.uid);
+
+    // 同一个人分别通过 info[0][7] 与 extra.user_hash，结果完全一致（含最大 32 位值）
+    const fromHex = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('FFFFFFFF'), '1', [0, '某***']],
+    });
+    const fromExtra = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('', JSON.stringify({ user_hash: '4294967295' })), '1', [undefined, '某***']],
+    });
+    assert.equal(fromHex?.uid, 'h:ffffffff');
+    assert.equal(fromExtra?.uid, 'h:ffffffff');
+
+    // 前导零与大小写归一化：info[0][7] 与 extra.user_hash（0x001a2b = 6699）结果一致
+    const leadZero8 = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('00001A2B'), '1', [0, '某***']],
+    });
+    const leadZeroShort = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('01a2b'), '1', [0, '某***']],
+    });
+    const fromDec = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta(null, JSON.stringify({ user_hash: '6699' })), '1', [0, '某***']],
+    });
+    assert.equal(leadZero8?.uid, 'h:1a2b');
+    assert.equal(leadZeroShort?.uid, 'h:1a2b');
+    assert.equal(fromDec?.uid, 'h:1a2b');
+
+    // 摘要非法、超长、全 0 或 extra 解析失败时回退到用户名且不抛错
+    const invalidCases: unknown[][] = [
+      makeMeta('00000000'),
+      makeMeta('0'),
+      makeMeta('123456789'),
+      makeMeta('not-hex!'),
+      makeMeta('', '{broken json'),
+      makeMeta('', JSON.stringify({ user_hash: '0' })),
+      makeMeta('', JSON.stringify({ user_hash: '4294967296' })),
+      makeMeta('', JSON.stringify({ user_hash: '-10' })),
+      makeMeta('', JSON.stringify({ user_hash: '1a2b' })),
+    ];
+    for (const meta of invalidCases) {
+      const ev = parseLiveEvent({
+        cmd: 'DANMU_MSG',
+        info: [meta, '1', [0, '回退名***']],
+      });
+      assert.equal(ev?.kind, 'chat');
+      assert.equal(ev.uid, '回退名***');
+    }
+
+    // info[0][7] 为全 0 时，若 extra.user_hash 合法则继续使用 extra
+    const fallbackToExtra = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('00000000', JSON.stringify({ user_hash: '255' })), '1', [0, '某***']],
+    });
+    assert.equal(fallbackToExtra?.uid, 'h:ff');
+
+    // 登录后有真实正数 uid 时，即使带摘要也仍用真实 uid
+    const loggedIn = parseLiveEvent({
+      cmd: 'DANMU_MSG',
+      info: [makeMeta('a1b2c3d4', JSON.stringify({ user_hash: '2712847316' })), '1', [987654, '正式用户']],
+    });
+    assert.deepEqual(loggedIn, { kind: 'chat', uid: '987654', name: '正式用户', text: '1', sim: false });
+  });
+
   it('解析 SEND_GIFT（含普通礼物、盲盒、uid=0、缺失 tid）', () => {
     const normal = parseLiveEvent({
       cmd: 'SEND_GIFT',

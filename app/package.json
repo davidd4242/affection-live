@@ -3,7 +3,14 @@
   "version": "0.3.0",
   "description": "直播好感度互动软件",
   "main": "dist/main.cjs",
-  "scripts": {},
+  "scripts": {
+    "dev": "node scripts/build.mjs --dev && electron .",
+    "test": "node --test test/*.test.ts",
+    "check": "tsc -p .",
+    "build": "node scripts/build.mjs",
+    "mac": "node scripts/build.mjs && electron-builder --mac",
+    "win": "node scripts/build.mjs && electron-builder --win"
+  },
   "type": "module",
   "dependencies": {
     "@fontsource-variable/inter": "6.0.2",

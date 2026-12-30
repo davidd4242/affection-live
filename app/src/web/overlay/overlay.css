@@ -53,3 +53,4 @@
 
 .fin{position:absolute;left:0;right:0;top:426px;width:max-content;height:228px;margin:0 auto;display:flex;align-items:center;gap:34px;padding:0 76px;border-radius:60px;corner-shape:superellipse(1.5);background:var(--dark);opacity:0;transform:scale(.8);transition:opacity .5s,transform .7s var(--pop),visibility .5s;visibility:hidden}
 .fin[data-on=true]{opacity:1;transform:none;visibility:visible}.fin i{display:grid;place-items:center;width:96px;height:96px;border-radius:30px;background:var(--c1)}.fin svg{width:52px;fill:#fff;animation:beat 1.6s ease-in-out infinite}.fin b{font-size:76px;font-weight:600;line-height:1.2;white-space:nowrap}
+.boot,.boot *{transition:none!important}

@@ -18,7 +18,7 @@ export function ConnectPage() {
         : <Btn icon={QrCode} id="cn-login" disabled={busy} onClick={() => { setBusy(true); void act('room.login', {}).finally(() => setBusy(false)); }}>{busy ? '等你扫码' : '扫码登录'}</Btn>}</Row>
       <Row label="直播间号"><span className="set"><Text id="cn-room" label="直播间号" hint="只填数字" max={12} value={id} set={v => setId(v.replace(/\D/g, ''))} onEnter={go}/>{live ? <Btn icon={Unplug} id="cn-off" onClick={() => act('room.disconnect', {})}>断开</Btn> : <Btn kind="primary" icon={Plug} id="cn-on" disabled={!id} onClick={go}>连接</Btn>}</span></Row>
       <Row label="状态"><span className="who1"><i className={'dot ' + dot}/>{room.message || word}{room.state === 'on' && room.title && <small>{room.title}</small>}</span></Row></div>
-    {!room.login && live && <p className="tipbar">没登录时，看不清是谁发的，礼物也收不到。扫码登录后会自动正常。</p>}
+    {!room.login && live && <p className="tipbar">没登录时可以投票，但名字会打码，礼物也收不到。扫码登录后会自动正常。</p>}
 
     <h2>OBS</h2><div className="grp">
       <Row label="画面地址"><span className="set addr"><code>{app.overlayUrl}</code><Btn kind="primary" icon={Copy} id="cn-copy" onClick={copy}>复制</Btn></span></Row>
