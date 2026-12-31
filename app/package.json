@@ -2,6 +2,7 @@
   "name": "affection-live",
   "version": "0.6.0",
   "description": "直播好感度互动软件",
+  "license": "GPL-3.0-only",
   "main": "dist/main.cjs",
   "scripts": {
     "dev": "node scripts/build.mjs --dev && electron .",
