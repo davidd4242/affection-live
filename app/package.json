@@ -1,6 +1,6 @@
 {
   "name": "affection-live",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "直播好感度互动软件",
   "license": "MIT",
   "main": "dist/main.cjs",

@@ -30,8 +30,9 @@ const p = newProject('demo', '跨年夜', {
 });
 p.vote.seconds = 30;
 // 编号和电池数是 B 站的通用礼物，哪个直播间都能送
-p.gift.table = [gift('31036', '小花花', 1, 1, 0), gift('35534', '打call', 2, 2, 0), gift('35520', '比心', 10, 10, 1), gift('30606', '泡泡机', 50, 50, 3)];
-p.gift.pick = ['31036', '35534'];
+p.gift.table = [gift('31036', '小花花', 1, 1, 0.1), gift('35534', '打call', 2, 2, 0.2), gift('35520', '比心', 10, 10, 1), gift('30606', '泡泡机', 50, 50, 3)];
+p.gift.pick = [['31036', '35520'], ['35534', '30606']];
+p.gift.other.aff = 0.1;
 p.vote.mini = 'after'; p.vote.miniAfter = 5;
 p.look = {...p.look, name: '跨年搭档', c1: '#e8505b', c2: '#3b7cf5', skin: 'glass', avatar: 'data:image/png;base64,' + readFileSync('../示范/示范头像.png').toString('base64')};
 

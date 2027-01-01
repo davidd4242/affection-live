@@ -514,8 +514,8 @@ describe('本机服务与总装', () => {
               aff: 0,
             },
           ],
-          other: { votes: 0, aff: 0 },
-          pick: ['', ''],
+          other: {aff: 0},
+          pick: [['g1'], []],
         },
       });
 
@@ -817,8 +817,8 @@ describe('本机服务与总装', () => {
               aff: 2,
             },
           ],
-          other: { votes: 1, aff: 0 },
-          pick: ['101', ''],
+          other: {aff: 0},
+          pick: [['101'], []],
         },
         look: {
           ...curProj.look,
@@ -946,7 +946,7 @@ describe('本机服务与总装', () => {
         miniAfter: 6,
       });
       assert.equal(p2.gift.table[0].name, '小星星');
-      assert.deepEqual(p2.gift.pick, ['101', '']);
+      assert.deepEqual(p2.gift.pick, [['101'], []]);
       assert.equal(p2.look.name, '角色甲');
       assert.equal(p2.look.c1, '#112233');
       assert.equal(p2.look.side, 'left');
@@ -1211,14 +1211,14 @@ describe('本机服务与总装', () => {
           table: [
             { id: 'keep1', name: '保留礼', icon: 'https://example.com/k.png', price: 10, votes: 5, aff: 0 },
           ],
-          other: { votes: 0, aff: 0 },
-          pick: ['keep1', 'deleted-gift'],
+          other: {aff: 0},
+          pick: [['keep1'], ['deleted-gift']],
         },
         vote: { ...pInit.vote, mini: 'button', miniAfter: 5 },
         look: { ...pInit.look, side: 'left' },
       });
       const patchedMsg = await patchWait;
-      assert.deepStrictEqual(patchedMsg.project.gift.pick, ['keep1', '']);
+      assert.deepStrictEqual(patchedMsg.project.gift.pick, [['keep1'], []]);
       assert.equal(patchedMsg.project.look.side, 'left');
 
       const askCardId = pInit.story.cards.find((c) => c.kind === 'ask')!.id;
@@ -1235,8 +1235,8 @@ describe('本机服务与总装', () => {
       assert.equal(smallRun.run.vote?.small, true);
       assert.equal(smallOv.overlay.vote?.small, true);
       assert.deepStrictEqual(smallOv.overlay.vote?.gifts, [
-        { name: '保留礼', icon: 'https://example.com/k.png' },
-        null,
+        { list: [{ name: '保留礼', icon: 'https://example.com/k.png' }], more: 0 },
+        { list: [], more: 0 },
       ]);
       assert.equal(smallOv.overlay.vote?.chat, true);
       await consoleClient.call('run.hide', {});
@@ -1311,7 +1311,7 @@ describe('本机服务与总装', () => {
     }
   });
 
-  test('模拟观众：200 名观众池、约六成投票、约每 40 条送礼、手动试一条换新观众且送礼先投 1', () => {
+  test('模拟观众：200 名观众池、约六成投票、约每 40 条送礼、手动试一条换新观众', () => {
     const clock = createFakeClock();
     // 固定种子的线性同余随机，保证测试稳定可复现
     let seed = 42;
@@ -1364,24 +1364,21 @@ describe('本机服务与总装', () => {
     const uniqueViewers = new Set(chats.map((c) => c.uid));
     assert.ok(uniqueViewers.size > 150 && uniqueViewers.size <= 200);
 
-    // 手动试一条：每次换新观众；手动送礼先投 1 再送
+    // 手动试一条：每次换新观众；手动送礼只送礼，不替人投票
     events.length = 0;
     sim.say(1);
     sim.say(2);
     sim.gift('g1', 3);
 
-    assert.equal(events.length, 4);
+    assert.equal(events.length, 3);
     assert.equal(events[0].kind, 'chat');
     assert.equal(events[1].kind, 'chat');
     assert.notEqual(events[0].uid, events[1].uid);
 
-    assert.equal(events[2].kind, 'chat');
-    assert.equal(events[2].text, '1');
-    assert.equal(events[3].kind, 'gift');
-    assert.equal(events[3].uid, events[2].uid);
-    assert.equal(events[3].gift, 'g1');
-    assert.equal(events[3].giftName, '花束');
-    assert.equal(events[3].count, 3);
+    assert.equal(events[2].kind, 'gift');
+    assert.equal(events[2].gift, 'g1');
+    assert.equal(events[2].giftName, '花束');
+    assert.equal(events[2].count, 3);
     assert.notEqual(events[2].uid, events[0].uid);
     assert.notEqual(events[2].uid, events[1].uid);
 
@@ -2205,6 +2202,590 @@ describe('本机服务与总装', () => {
       await c2?.close();
       await core1?.close();
       await core2?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('日志系统事件、坏礼物消息每分钟限频且不含内容、log.clear、导出与存档不含日志、新手练习前后日志恢复', async () => {
+    const env = await createTempEnv();
+    let clockNow = 1_700_000_000_000;
+    const clock = {
+      now: () => clockNow,
+      setTimeout: (f: () => void, ms: number) => setTimeout(f, ms),
+      clearTimeout: (id: unknown) => clearTimeout(id as ReturnType<typeof setTimeout>),
+    };
+    const secretCookie = 'SESSDATA=secretLogCookie888; bili_jct=secretJct888';
+    const shell = makeFakeShell({
+      async login() {
+        return secretCookie;
+      },
+    });
+    let roomEvents: RoomEvents | null = null;
+    let core: Core | null = null;
+    let client: ConsoleClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        {
+          clock,
+          createRoom: (ev) => {
+            roomEvents = ev;
+            return {
+              async connect() {
+                ev.state('on', '', '测试房间');
+              },
+              disconnect() {
+                ev.state('off', '', '');
+              },
+            };
+          },
+          getRoomGifts: async () => [],
+          getUser: async () => ({ uid: '100', name: '测试小号' }),
+        },
+      );
+
+      client = await connectConsole(core.port, core.token);
+      const initProject = (client.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+
+      // 登录、连直播间、重连、恢复、退出登录 -> 都有 sys 日志且绝不泄露 cookie
+      await client.call('room.login', {});
+      await client.call('room.connect', { room: '123456' });
+      roomEvents!.state('retry', '连不上，正在重试', '测试房间');
+      roomEvents!.state('on', '', '测试房间');
+      await client.call('room.disconnect', {});
+      await client.call('room.logout', {});
+
+      // 坏礼物消息：每分钟最多记一条，只写消息名不写内容
+      roomEvents!.badGift?.('SEND_GIFT_V2');
+      clockNow += 30_000;
+      roomEvents!.badGift?.('SEND_GIFT_V2');
+      clockNow += 31_000;
+      roomEvents!.badGift?.('SEND_GIFT');
+
+      // 收集目前所有日志（重新连一个新客户端拿 snapshot 最直接）
+      const snapClient1 = await connectConsole(core.port, core.token);
+      const logs1 = (snapClient1.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snapClient1.close();
+
+      const texts1 = logs1.map((l) => l.text);
+      assert.ok(texts1.some((t) => t.includes('已登录：测试小号')));
+      assert.ok(texts1.some((t) => t.includes('直播间已连上')));
+      assert.ok(texts1.some((t) => t.includes('正在重连')));
+      assert.ok(texts1.some((t) => t.includes('直播间已断开')));
+      assert.ok(texts1.some((t) => t.includes('已退出登录')));
+      const badGiftLogs = texts1.filter((t) => t.includes('收到一条看不懂的礼物消息'));
+      assert.equal(badGiftLogs.length, 2);
+      assert.ok(badGiftLogs.some((t) => t.includes('SEND_GIFT_V2')));
+      assert.ok(badGiftLogs.some((t) => t.includes('SEND_GIFT')));
+
+      const allLogJson = JSON.stringify(logs1);
+      assert.equal(allLogJson.includes('secretLogCookie888'), false);
+      assert.equal(allLogJson.includes('SESSDATA'), false);
+
+      // 导出与磁盘存档里绝不含日志字段或日志文案
+      const exportedProj = await client.call('project.export', { id: initProject.id, kind: 'project' });
+      const exportedTpl = await client.call('project.export', { id: initProject.id, kind: 'template' });
+      assert.equal(exportedProj.text.includes('收到一条看不懂的礼物消息'), false);
+      assert.equal(exportedProj.text.includes('"affNow"'), false);
+      assert.equal(exportedTpl.text.includes('收到一条看不懂的礼物消息'), false);
+
+      const diskProj = await readFile(join(env.dataDir, 'projects', `${initProject.id}.json`), 'utf8');
+      const diskSet = await readFile(join(env.dataDir, 'settings.json'), 'utf8');
+      assert.equal(diskProj.includes('收到一条看不懂的礼物消息'), false);
+      assert.equal(diskSet.includes('收到一条看不懂的礼物消息'), false);
+
+      // 新手练习：进入练习清空练习日志，练习里产生的新日志结束后清掉并恢复原来的日志
+      const preGuideLogs = structuredClone(logs1);
+      await client.call('guide.start', {});
+      await client.call('run.start', {});
+      await client.call('run.aff', { add: 5 });
+
+      const duringClient = await connectConsole(core.port, core.token);
+      const duringLogs = (duringClient.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await duringClient.close();
+      assert.equal(duringLogs.some((l) => l.text.includes('已登录：测试小号')), false);
+      assert.ok(duringLogs.some((l) => l.text.includes('手动改好感')));
+
+      await client.call('guide.end', {});
+      const afterGuideClient = await connectConsole(core.port, core.token);
+      const afterGuideLogs = (afterGuideClient.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await afterGuideClient.close();
+      assert.deepStrictEqual(afterGuideLogs, preGuideLogs);
+
+      // log.clear 只清日志，不影响当前投票票数和好感
+      await client.call('run.start', {});
+      const askCard = initProject.story.cards.find((c) => c.kind === 'ask')!;
+      await client.call('run.pop', { card: askCard.id });
+      const voteReady = client.waitPush('run', (m) => m.run.vote?.phase === 'vote');
+      await voteReady;
+      await client.call('sim.say', { side: 1 });
+      const resetPush = client.waitPush('log', (m) => m.reset && m.items.length === 0);
+      await client.call('log.clear', {});
+      await resetPush;
+
+      const afterClearClient = await connectConsole(core.port, core.token);
+      const afterClearRun = (afterClearClient.initial[4] as Extract<ConsolePush, { type: 'run' }>).run;
+      const afterClearLogs = (afterClearClient.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await afterClearClient.close();
+      assert.deepStrictEqual(afterClearLogs, []);
+      assert.deepStrictEqual(afterClearRun.vote?.votes, [1, 0]);
+    } finally {
+      await client?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('收包计数规则：重复 tid、模拟不计、主动重连清零、自动重连不清零、断开保留、推送每秒限频、练习不受影响、导出不含计数', async () => {
+    const env = await createTempEnv();
+    let clockNow = 1_700_000_000_000;
+    let nextTimerId = 1;
+    const timers = new Map<number, { at: number; fn: () => void }>();
+    const fakeClock: Clock = {
+      now: () => clockNow,
+      setTimeout: (fn, ms) => {
+        const id = nextTimerId++;
+        timers.set(id, { at: clockNow + Math.max(0, ms), fn });
+        return id;
+      },
+      clearTimeout: (id) => {
+        if (typeof id === 'number') timers.delete(id);
+      },
+    };
+    const advanceClock = (ms: number) => {
+      const target = clockNow + ms;
+      while (true) {
+        let nextId: number | null = null;
+        let nextAt = Infinity;
+        for (const [id, t] of timers.entries()) {
+          if (t.at <= target && t.at < nextAt) {
+            nextAt = t.at;
+            nextId = id;
+          }
+        }
+        if (nextId === null) break;
+        const task = timers.get(nextId)!;
+        timers.delete(nextId);
+        clockNow = task.at;
+        task.fn();
+      }
+      clockNow = target;
+    };
+
+    const shell = makeFakeShell();
+    let roomEvents: RoomEvents | null = null;
+    let failNextConnect = true;
+    let core: Core | null = null;
+    let client: ConsoleClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        {
+          clock: fakeClock,
+          createRoom: (ev) => {
+            roomEvents = ev;
+            return {
+              async connect() {
+                if (failNextConnect) {
+                  failNextConnect = false;
+                  throw new Error('没有这个直播间');
+                }
+                ev.state('on', '', '测试房间', true);
+              },
+              disconnect() {
+                ev.state('off', '', '');
+              },
+            };
+          },
+          getRoomGifts: async () => [],
+          getUser: async () => null,
+        },
+      );
+
+      client = await connectConsole(core.port, core.token);
+      const initProject = (client.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      const initLinks = (client.initial[5] as Extract<ConsolePush, { type: 'links' }>).links;
+      assert.equal(initLinks.room.seen, undefined);
+
+      // 首次连接失败：还没连上过，仍不出现 seen
+      await assert.rejects(() => client!.call('room.connect', { room: '999999' }), /没有这个直播间/);
+      const snapFail = await connectConsole(core.port, core.token);
+      const linksAfterFail = (snapFail.initial[5] as Extract<ConsolePush, { type: 'links' }>).links;
+      await snapFail.close();
+      assert.equal(linksAfterFail.room.seen, undefined);
+
+      // 首次连上：清零为 0/0
+      const onLinksP = client.waitPush('links', (m) => m.links.room.state === 'on');
+      await client.call('room.connect', { room: '123456' });
+      const onLinks = await onLinksP;
+      assert.deepStrictEqual(onLinks.links.room.seen, { chat: 0, gift: 0 });
+
+      // 不论有没有投票、是不是 1/2、有没有设置都计入；重复 tid 的礼物不重复计；空 tid 每次都计
+      advanceClock(1500);
+      roomEvents!.event({ kind: 'chat', uid: 'u1', name: '甲', text: '主播好', sim: false });
+      roomEvents!.event({ kind: 'chat', uid: 'u2', name: '乙', text: '1', sim: false });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u1',
+        name: '甲',
+        tid: 'tid-dup',
+        gift: '9999',
+        giftName: '未设置礼物',
+        count: 1,
+        box: '',
+        sim: false,
+      });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u1',
+        name: '甲',
+        tid: 'tid-dup',
+        gift: '9999',
+        giftName: '未设置礼物',
+        count: 1,
+        box: '',
+        sim: false,
+      });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u2',
+        name: '乙',
+        tid: 'tid-2',
+        gift: '8888',
+        giftName: '小花',
+        count: 3,
+        box: '',
+        sim: false,
+      });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u3',
+        name: '丙',
+        tid: '',
+        gift: '8888',
+        giftName: '小花',
+        count: 1,
+        box: '',
+        sim: false,
+      });
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u3',
+        name: '丙',
+        tid: '',
+        gift: '8888',
+        giftName: '小花',
+        count: 1,
+        box: '',
+        sim: false,
+      });
+
+      // 模拟弹幕和模拟礼物不算进真实计数
+      await client.call('sim.say', { side: 1 });
+      await client.call('sim.gift', { gift: '9999', count: 2 });
+
+      const countWait = client.waitPush(
+        'links',
+        (m) => m.links.room.seen?.chat === 2 && m.links.room.seen?.gift === 4,
+      );
+      advanceClock(1000);
+      await countWait;
+
+      // 推送限频：100ms 内涌入 25 条真实弹幕，最多每秒推一次
+      advanceClock(2000);
+      const beforeIdx = client.pushes.length;
+      const firstPush = client.waitPush('links', (m) => m.links.room.seen?.chat === 3);
+      for (let i = 0; i < 25; i++) {
+        roomEvents!.event({ kind: 'chat', uid: `storm-${i}`, name: '观众', text: '666', sim: false });
+        advanceClock(4);
+      }
+      await firstPush;
+      await new Promise<void>((r) => setTimeout(r, 30));
+      const midLinkPushes = client.pushes.slice(beforeIdx).filter((p) => p.type === 'links');
+      assert.equal(midLinkPushes.length, 1);
+
+      const finalPush = client.waitPush('links', (m) => m.links.room.seen?.chat === 27);
+      advanceClock(1000);
+      await finalPush;
+      const totalLinkPushes = client.pushes.slice(beforeIdx).filter((p) => p.type === 'links');
+      assert.equal(totalLinkPushes.length, 2);
+
+      // 自动重连（retry -> on）不清零
+      roomEvents!.state('retry', '连不上，正在重试', '测试房间', true);
+      const retryBackP = client.waitPush('links', (m) => m.links.room.state === 'on');
+      roomEvents!.state('on', '', '测试房间', true);
+      const retryBack = await retryBackP;
+      assert.deepStrictEqual(retryBack.links.room.seen, { chat: 27, gift: 4 });
+
+      // 新手练习期间不受模拟或真实消息影响
+      await client.call('guide.start', {});
+      await client.call('sim.say', { side: 1 });
+      roomEvents!.event({ kind: 'chat', uid: 'u9', name: '路人', text: '1', sim: false });
+      await client.call('guide.end', {});
+      const snapAfterGuide = await connectConsole(core.port, core.token);
+      const linksAfterGuide = (snapAfterGuide.initial[5] as Extract<ConsolePush, { type: 'links' }>).links;
+      await snapAfterGuide.close();
+      assert.deepStrictEqual(linksAfterGuide.room.seen, { chat: 27, gift: 4 });
+
+      // 断开后保留显示
+      const offP = client.waitPush('links', (m) => m.links.room.state === 'off');
+      await client.call('room.disconnect', {});
+      const offLinks = await offP;
+      assert.deepStrictEqual(offLinks.links.room.seen, { chat: 27, gift: 4 });
+
+      // 导出与存档文件里都不含计数
+      const expProj = await client.call('project.export', { id: initProject.id, kind: 'project' });
+      const expTpl = await client.call('project.export', { id: initProject.id, kind: 'template' });
+      assert.equal(expProj.text.includes('"seen"'), false);
+      assert.equal(expTpl.text.includes('"seen"'), false);
+      const diskProj = await readFile(join(env.dataDir, 'projects', `${initProject.id}.json`), 'utf8');
+      const diskSet = await readFile(join(env.dataDir, 'settings.json'), 'utf8');
+      assert.equal(diskProj.includes('"seen"'), false);
+      assert.equal(diskSet.includes('"seen"'), false);
+
+      // 用户再次主动连接时清零，且旧 tid 可重新计入
+      const reconnectP = client.waitPush(
+        'links',
+        (m) => m.links.room.state === 'on' && m.links.room.seen?.chat === 0 && m.links.room.seen?.gift === 0,
+      );
+      await client.call('room.connect', { room: '123456' });
+      await reconnectP;
+
+      advanceClock(1500);
+      const freshGiftP = client.waitPush('links', (m) => m.links.room.seen?.gift === 1);
+      roomEvents!.event({
+        kind: 'gift',
+        uid: 'u1',
+        name: '甲',
+        tid: 'tid-dup',
+        gift: '9999',
+        giftName: '未设置礼物',
+        count: 1,
+        box: '',
+        sim: false,
+      });
+      await freshGiftP;
+    } finally {
+      await client?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('换剧情（打开、导入、删除当前剧情）保留旧日志并追加系统记录，新建不清空日志', async () => {
+    const env = await createTempEnv();
+    const shell = makeFakeShell();
+    let core: Core | null = null;
+    let client: ConsoleClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        makeIdleDeps(),
+      );
+      client = await connectConsole(core.port, core.token);
+      const projA = (client.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+
+      // 产生一条旧日志
+      await client.call('run.aff', { set: 33 });
+
+      // 新建不会清空日志
+      const createdB = await client.call('project.new', { title: '第二套剧情' });
+      const snapNew = await connectConsole(core.port, core.token);
+      const logsAfterNew = (snapNew.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snapNew.close();
+      assert.ok(logsAfterNew.some((l) => l.text.includes('手动改好感') && l.text.includes('33')));
+
+      // 打开 B：保留旧日志 + 新增“换成剧情：第二套剧情”
+      await client.call('project.open', { id: createdB.id });
+      const snapOpen = await connectConsole(core.port, core.token);
+      const logsAfterOpen = (snapOpen.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snapOpen.close();
+      assert.ok(logsAfterOpen.some((l) => l.text.includes('手动改好感') && l.text.includes('33')));
+      assert.equal(logsAfterOpen[0].kind, 'sys');
+      assert.equal(logsAfterOpen[0].text, '换成剧情：第二套剧情');
+
+      // 导入 C：保留旧日志 + 新增“换成剧情：导入剧本”
+      const exported = await client.call('project.export', { id: projA.id, kind: 'template' });
+      const parsedExp = JSON.parse(exported.text) as Record<string, unknown>;
+      parsedExp.title = '导入剧本';
+      const imported = await client.call('project.import', { text: JSON.stringify(parsedExp) });
+      const snapImport = await connectConsole(core.port, core.token);
+      const logsAfterImport = (snapImport.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snapImport.close();
+      assert.ok(logsAfterImport.some((l) => l.text.includes('手动改好感') && l.text.includes('33')));
+      assert.ok(logsAfterImport.some((l) => l.text === '换成剧情：第二套剧情'));
+      assert.equal(logsAfterImport[0].text, '换成剧情：导入剧本');
+
+      // 删除当前剧情 C：自动切到其他剧情，保留旧日志 + 新增“换成剧情：<名字>”
+      await client.call('project.remove', { id: imported.id });
+      const snapRemove = await connectConsole(core.port, core.token);
+      const curAfterRemove = (snapRemove.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+      const logsAfterRemove = (snapRemove.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snapRemove.close();
+      assert.ok(logsAfterRemove.some((l) => l.text.includes('手动改好感') && l.text.includes('33')));
+      assert.ok(logsAfterRemove.some((l) => l.text === '换成剧情：第二套剧情'));
+      assert.ok(logsAfterRemove.some((l) => l.text === '换成剧情：导入剧本'));
+      assert.equal(logsAfterRemove[0].text, `换成剧情：${curAfterRemove.title}`);
+    } finally {
+      await client?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('直播间没开播时记录“但现在没开播”并透传 live=false；取不到 live_status 时保持原文案', async () => {
+    const env = await createTempEnv();
+    const shell = makeFakeShell();
+    let mode: 'not_live' | 'not_live_no_title' | 'live' | 'unknown' = 'not_live';
+    let core: Core | null = null;
+    let client: ConsoleClient | null = null;
+
+    try {
+      core = await createCore(
+        { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+        {
+          createRoom: (ev) => ({
+            async connect() {
+              if (mode === 'not_live') ev.state('on', '', '晚间闲聊', false);
+              else if (mode === 'not_live_no_title') ev.state('on', '', '', false);
+              else if (mode === 'live') ev.state('on', '', '正在直播中', true);
+              else ev.state('on', '', '旧接口房间', undefined);
+            },
+            disconnect() {
+              ev.state('off', '', '');
+            },
+          }),
+          getRoomGifts: async () => [],
+          getUser: async () => null,
+        },
+      );
+
+      client = await connectConsole(core.port, core.token);
+
+      // 1. 没开播（带标题）
+      mode = 'not_live';
+      const p1 = client.waitPush('links', (m) => m.links.room.state === 'on');
+      await client.call('room.connect', { room: '10001' });
+      const l1 = await p1;
+      assert.equal(l1.links.room.live, false);
+
+      // 2. 没开播（空标题）
+      await client.call('room.disconnect', {});
+      mode = 'not_live_no_title';
+      const p2 = client.waitPush('links', (m) => m.links.room.state === 'on');
+      await client.call('room.connect', { room: '10002' });
+      const l2 = await p2;
+      assert.equal(l2.links.room.live, false);
+
+      // 3. 正在开播
+      await client.call('room.disconnect', {});
+      mode = 'live';
+      const p3 = client.waitPush('links', (m) => m.links.room.state === 'on');
+      await client.call('room.connect', { room: '10003' });
+      const l3 = await p3;
+      assert.equal(l3.links.room.live, true);
+
+      // 4. 取不到 live_status（undefined）
+      await client.call('room.disconnect', {});
+      mode = 'unknown';
+      const p4 = client.waitPush('links', (m) => m.links.room.state === 'on');
+      await client.call('room.connect', { room: '10004' });
+      const l4 = await p4;
+      assert.equal(l4.links.room.live, undefined);
+
+      const snap = await connectConsole(core.port, core.token);
+      const logs = (snap.initial[6] as Extract<ConsolePush, { type: 'log' }>).items;
+      await snap.close();
+      const texts = logs.map((l) => l.text);
+
+      assert.ok(texts.includes('直播间已连上，但现在没开播：晚间闲聊'));
+      assert.ok(texts.includes('直播间已连上，但现在没开播'));
+      assert.ok(texts.includes('直播间已连上：正在直播中'));
+      assert.ok(texts.includes('直播间已连上：旧接口房间'));
+    } finally {
+      await client?.close();
+      await core?.close();
+      await env.cleanup();
+    }
+  });
+
+  test('开播、下播只在变化时各记一条日志', async () => {
+    const env = await createTempEnv();
+    const shell = makeFakeShell();
+    let ev: RoomEvents | null = null;
+    const core = await createCore(
+      { dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 },
+      {
+        createRoom: (e) => { ev = e; return { async connect() { e.state('on', '', '等开播', false); }, disconnect() { e.state('off', '', ''); } }; },
+        getRoomGifts: async () => [],
+        getUser: async () => null,
+      },
+    );
+    const client = await connectConsole(core.port, core.token);
+    try {
+      await client.call('room.connect', { room: '10001' });
+      ev!.state('on', '', '等开播', true);
+      ev!.state('on', '', '等开播', true);
+      ev!.state('on', '', '等开播', false);
+      const snap = await connectConsole(core.port, core.token);
+      const texts = (snap.initial[6] as Extract<ConsolePush, { type: 'log' }>).items.map((l) => l.text);
+      await snap.close();
+      assert.deepEqual(texts.slice(0, 3), ['直播结束了', '开播了', '直播间已连上，但现在没开播：等开播']);
+    } finally {
+      await client.close();
+      await core.close();
+      await env.cleanup();
+    }
+  });
+
+  test('投票中换剧情、重新打开同一个剧情、关软件，攒着的礼物好感都存进原来的剧情', async () => {
+    const env = await createTempEnv();
+    const shell = makeFakeShell();
+    let ev: RoomEvents | null = null;
+    const deps = {
+      createRoom: (e: RoomEvents) => { ev = e; return { async connect() { e.state('on', '', '', true); }, disconnect() { e.state('off', '', ''); } }; },
+      getRoomGifts: async () => [],
+      getUser: async () => null,
+    };
+    const open = () => createCore({ dataDir: env.dataDir, webDir: env.webDir, shell, port: 0 }, deps);
+    let core = await open();
+    let client = await connectConsole(core.port, core.token);
+    const project = (c: ConsoleClient) => (c.initial[3] as Extract<ConsolePush, { type: 'project' }>).project;
+    try {
+      const p = project(client), card = p.story.cards.find((c) => c.kind === 'ask')!.id;
+      const keep = async (tid: string) => {
+        await client.call('run.start', {});
+        await client.call('run.pop', { card });
+        ev!.event({ kind: 'gift', uid: 'u', name: '观众', tid, gift: 'x', giftName: '糖', count: 1, box: '', sim: false });
+      };
+      const affNow = async () => { const c = await connectConsole(core.port, core.token); const a = project(c).progress.aff; await c.close(); return a; };
+      await client.call('project.patch', { gift: { votes: true, aff: true, table: [], other: { aff: 0.25 }, pick: [[], []] } });
+      await client.call('room.connect', { room: '10001' });
+      await client.call('run.aff', { set: 30 });
+
+      await keep('a');
+      await client.call('project.open', { id: p.id });
+      assert.equal(await affNow(), 30.25);
+
+      await keep('b');
+      const other = await client.call('project.new', { title: '另一个' });
+      await client.call('project.open', { id: other.id });
+      await client.call('project.open', { id: p.id });
+      assert.equal(await affNow(), 30.5);
+
+      await keep('c');
+      await client.close();
+      await core.close();
+      core = await open();
+      client = await connectConsole(core.port, core.token);
+      assert.equal(project(client).id, p.id);
+      assert.equal(project(client).progress.aff, 30.75);
+    } finally {
+      await client.close();
+      await core.close();
       await env.cleanup();
     }
   });

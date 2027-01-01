@@ -28,12 +28,15 @@ import { startLocalServer } from './server.ts';
 import type { LocalServer } from './server.ts';
 import { createSim } from './sim.ts';
 import { createStore as defaultCreateStore } from './store.ts';
+import { TidCache } from './tally.ts';
 import { defGift, defLook, defProgress, defVote, sampleStory } from '../shared/defaults.ts';
-import type { AppInfo, Links, OverlayState, Project } from '../shared/types.ts';
+import type { AppInfo, Links, Log, OverlayState, Project } from '../shared/types.ts';
 
 const PORT_RETRY_STEPS = 20;
 const AUTH_RETRY_MS = 30_000;
 const AUTH_MAX_RETRIES = 5;
+const BAD_GIFT_LOG_MS = 60_000;
+const SEEN_PUSH_MS = 1000;
 const MSG_PORT_CHANGED = '端口换了，请重新复制 OBS 地址';
 const MSG_NO_PORT = '找不到能用的端口，请关闭占用的程序后重试';
 const MSG_GENERIC_ERROR = '操作失败，请重试';
@@ -98,6 +101,7 @@ const isValidLiveEvent = (e: unknown): e is LiveEvent => {
       typeof obj.count === 'number' &&
       Number.isFinite(obj.count) &&
       typeof obj.box === 'string' &&
+      (obj.boxName === undefined || typeof obj.boxName === 'string') &&
       typeof obj.sim === 'boolean'
     );
   }
@@ -160,6 +164,13 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   let roomTitle = '';
   let roomState: Links['room']['state'] = 'off';
   let roomMessage = '';
+  let roomLive: boolean | undefined = undefined;
+  let roomSeen: { chat: number; gift: number } | null = null;
+  let roomSeenTid = new TidCache(5000);
+  let pendingSeenReset = false;
+  let lastSeenPushAt = -Infinity;
+  let seenDirty = false;
+  let seenTimer: unknown = null;
   let wasEverOn = false;
   let intentionalDisconnect = false;
   let engineOffline = false;
@@ -178,7 +189,9 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   let guiding = false;
   let guideOriginId = '';
   let guideFrozenOverlay: OverlayState | null = null;
+  let guideSavedLogs: Log[] | null = null;
   let guideSeq = 0;
+  let lastBadGiftLogAt = -Infinity;
 
   const buildAppInfo = (): AppInfo => ({
     set: store.settings(),
@@ -198,10 +211,20 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
       message: roomMessage,
       login,
       user,
+      ...(roomLive !== undefined ? { live: roomLive } : {}),
+      ...(roomSeen !== null ? { seen: { chat: roomSeen.chat, gift: roomSeen.gift } } : {}),
     },
     obs: obsCount,
     sim: sim.running,
   });
+
+  const clearSeenTimer = (): void => {
+    if (seenTimer !== null) {
+      clock.clearTimeout(seenTimer);
+      seenTimer = null;
+    }
+    seenDirty = false;
+  };
 
   const broadcastApp = (): void => {
     server?.broadcastConsole({ type: 'app', app: buildAppInfo() });
@@ -216,7 +239,27 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   };
 
   const broadcastLinks = (): void => {
+    clearSeenTimer();
+    lastSeenPushAt = clock.now();
     server?.broadcastConsole({ type: 'links', links: buildLinks() });
+  };
+
+  const scheduleSeenPush = (): void => {
+    if (closed) return;
+    const now = clock.now();
+    if (seenTimer === null && now - lastSeenPushAt >= SEEN_PUSH_MS) {
+      broadcastLinks();
+      return;
+    }
+    seenDirty = true;
+    if (seenTimer === null) {
+      const wait = Math.max(0, SEEN_PUSH_MS - (now - lastSeenPushAt));
+      seenTimer = clock.setTimeout(() => {
+        seenTimer = null;
+        if (closed || !seenDirty) return;
+        broadcastLinks();
+      }, wait);
+    }
   };
 
   const handleSaveNotice = (error: string): void => {
@@ -359,6 +402,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
     if (info === null) {
       // 明确失效时清掉登录态，但不主动断开可能正在使用的直播间连接
       clearLoginState();
+      if (!guiding) engine.logSys('登录已过期，请重新扫码');
       broadcastLinks();
       return;
     }
@@ -378,19 +422,54 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   const roomEvents: RoomEvents = {
     event(e) {
       if (guiding) return;
+      if (isValidLiveEvent(e) && !e.sim) {
+        if (e.kind === 'chat') {
+          if (!roomSeen) {
+            roomSeen = { chat: 0, gift: 0 };
+            pendingSeenReset = false;
+          }
+          roomSeen.chat += 1;
+          scheduleSeenPush();
+        } else if (e.kind === 'gift' && Number.isFinite(e.count) && e.count > 0) {
+          if (!roomSeenTid.seen(e.tid)) {
+            if (!roomSeen) {
+              roomSeen = { chat: 0, gift: 0 };
+              pendingSeenReset = false;
+            }
+            roomSeen.gift += 1;
+            scheduleSeenPush();
+          }
+        }
+      }
       feedSafely(e);
     },
-    state(state, message, title) {
+    badGift(cmd) {
+      if (closed || guiding) return;
+      const now = clock.now();
+      if (now - lastBadGiftLogAt < BAD_GIFT_LOG_MS) return;
+      lastBadGiftLogAt = now;
+      const safeCmd = /^[A-Za-z0-9_:-]{1,40}$/.test(cmd) ? cmd : 'SEND_GIFT_V2';
+      engine.logSys(`收到一条看不懂的礼物消息（${safeCmd}）`);
+    },
+    state(state, message, title, live) {
       if (closed) return;
+      const prevState = roomState;
+      const prevLive = roomLive;
       const safeMsg = message ? safeText(message, '连不上，正在重试') : '';
       const safeTitle = typeof title === 'string' && !hasSecret(title) ? title : '';
 
       roomState = state;
       roomMessage = safeMsg;
       roomTitle = safeTitle;
+      roomLive = state === 'off' ? undefined : live;
 
       if (state === 'on') {
         wasEverOn = true;
+        if (pendingSeenReset || roomSeen === null) {
+          roomSeen = { chat: 0, gift: 0 };
+          roomSeenTid = new TidCache(5000);
+          pendingSeenReset = false;
+        }
         if (engineOffline) {
           resumeEngineOnline();
         }
@@ -402,6 +481,34 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         if (wasEverOn && !intentionalDisconnect && !engineOffline) {
           engineOffline = true;
           if (!guiding) engine.online(false);
+        }
+      }
+
+      if (!guiding && state === 'on' && prevState === 'on' && prevLive !== undefined && roomLive !== undefined && roomLive !== prevLive) {
+        engine.logSys(roomLive ? '开播了' : '直播结束了');
+      }
+
+      if (!guiding && state !== prevState) {
+        if (state === 'on') {
+          if (roomLive === false) {
+            engine.logSys(
+              safeTitle ? `直播间已连上，但现在没开播：${safeTitle}` : '直播间已连上，但现在没开播',
+            );
+          } else {
+            engine.logSys(safeTitle ? `直播间已连上：${safeTitle}` : '直播间已连上');
+          }
+        } else if (state === 'retry') {
+          engine.logSys('直播间断开，正在重连');
+        } else if (state === 'off' && (prevState === 'on' || prevState === 'retry' || prevState === 'connecting')) {
+          engine.logSys('直播间已断开');
+        } else if (state === 'error') {
+          engine.logSys(
+            safeMsg.includes('登录过期')
+              ? '登录已过期，请重新扫码'
+              : safeMsg
+                ? `直播间已断开：${safeMsg}`
+                : '直播间已断开',
+          );
         }
       }
 
@@ -453,7 +560,8 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
     currentProject = target;
     // 先把新工程推给前端，避免随后到达的运行状态引用到还没切换的卡片
     broadcastProject('');
-    engine.load(currentProject);
+    engine.load(currentProject, { keepLog: true });
+    engine.logSys(`换成剧情：${currentProject.title}`);
     await store.saveSettings({ current: currentProject.id });
     broadcastApp();
     if (wasSim) broadcastLinks();
@@ -497,6 +605,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
         case 'project.open': {
           if (guiding) throw new Error('请先结束新手练习');
           const id = expectString(args.id, '找不到这个工程');
+          engine.settle();
           const target = store.get(id);
           await openProject(target);
           return;
@@ -596,6 +705,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           const parsed = readFile(text);
           const created = store.create(parsed.title, parsed.data);
           broadcastList();
+          engine.settle();
           await openProject(created);
           return { id: created.id };
         }
@@ -744,6 +854,12 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           roomId = nextRoom;
           roomTitle = '';
           roomMessage = '';
+          roomLive = undefined;
+          if (roomSeen !== null) {
+            roomSeen = { chat: 0, gift: 0 };
+          }
+          roomSeenTid = new TidCache(5000);
+          pendingSeenReset = true;
           roomState = 'connecting';
           broadcastLinks();
 
@@ -788,10 +904,14 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           intentionalDisconnect = true;
           wasEverOn = false;
           room.disconnect();
+          const needLog = roomState !== 'off';
           roomState = 'off';
           roomMessage = '';
           roomTitle = '';
+          roomLive = undefined;
+          pendingSeenReset = false;
           resumeEngineOnline();
+          if (needLog && !guiding) engine.logSys('直播间已断开');
           broadcastLinks();
           return;
         }
@@ -813,6 +933,9 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
             user = info.name;
             authVerified = true;
             await persistCookie(newCookie);
+            if (!guiding) {
+              engine.logSys(!hasSecret(user) && user ? `已登录：${user}` : '已登录');
+            }
             broadcastLinks();
 
             // 没登录时连着直播间，扫码后自动用登录身份重连以恢复完整弹幕和礼物
@@ -846,6 +969,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           cookie = '';
           authVerified = false;
           await persistCookie('');
+          if (!guiding) engine.logSys('已退出登录');
           broadcastLinks();
           return;
         }
@@ -861,6 +985,11 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           return;
         }
 
+        case 'log.clear': {
+          engine.clearLog();
+          return;
+        }
+
         case 'guide.start': {
           if (!guiding && engine.snapshot().run.on) {
             throw new Error('先停止直播，再开始练习');
@@ -868,9 +997,11 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           const wasSim = sim.running;
           sim.stop();
           if (!guiding) {
+            engine.settle();
             await store.flush();
             guideOriginId = currentProject.id;
             guideFrozenOverlay = { ...structuredClone(engine.snapshot().overlay), vote: null };
+            guideSavedLogs = engine.exportLogs();
             guiding = true;
             server?.broadcastOverlay({
               type: 'overlay',
@@ -899,9 +1030,11 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           const wasSim = sim.running;
           sim.stop();
           const targetId = guideOriginId;
+          const savedLogs = guideSavedLogs;
           guiding = false;
           guideOriginId = '';
           guideFrozenOverlay = null;
+          guideSavedLogs = null;
 
           const list = store.list();
           const restoreId =
@@ -910,6 +1043,9 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
           broadcastApp();
           broadcastProject('');
           engine.load(currentProject);
+          if (savedLogs !== null) {
+            engine.restoreLogs(savedLogs);
+          }
           if (engineOffline) {
             engine.online(false);
           }
@@ -987,6 +1123,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
     }
   } catch (err) {
     closed = true;
+    clearSeenTimer();
     invalidateAuthCheck();
     sim.dispose();
     intentionalDisconnect = true;
@@ -1009,6 +1146,7 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
   const close = (): Promise<void> => {
     if (closingPromise) return closingPromise;
     closed = true;
+    clearSeenTimer();
     invalidateAuthCheck();
     closingPromise = (async () => {
       sim.dispose();
@@ -1017,6 +1155,8 @@ export const createCore = async (o: CoreOptions, deps: CoreDeps = {}): Promise<C
       if (server) {
         await server.close();
       }
+      // 正在投票时关软件，攒着的礼物好感先存下来
+      engine.settle();
       engine.dispose();
       await store.flush();
     })();

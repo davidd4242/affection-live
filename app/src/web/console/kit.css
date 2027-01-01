@@ -34,7 +34,7 @@ html,body,#root{height:100%;margin:0}
 .fld:hover{background:var(--sel)}.fld:focus-within{border-color:var(--accent);background:var(--bg)}
 .fld input{flex:1;width:100%;min-width:0;height:100%;padding:0;border:0;background:none;box-shadow:none!important}
 
-.num{width:104px;padding:0 2px}.num input{text-align:center;font-family:var(--num);font-variant-numeric:tabular-nums}
+.num{width:104px;padding:0 2px}.num.dec{width:134px}.num input{text-align:center;font-family:var(--num);font-variant-numeric:tabular-nums}
 .num button{flex:none;display:grid;place-items:center;width:calc(var(--h) - 6px);height:calc(var(--h) - 6px);padding:0;border:0;border-radius:var(--r-in);background:none;color:var(--tx3);cursor:pointer;transition:background var(--dur),color var(--dur)}.num button:hover{background:var(--sel);color:var(--tx)}.num small{color:var(--tx3);font-size:12px;margin-right:4px}
 .rng{-webkit-appearance:none;appearance:none;width:140px;height:20px;margin:0;background:none;cursor:pointer;border-radius:6px}
 .rng::-webkit-slider-runnable-track{height:4px;border-radius:4px;background:linear-gradient(90deg,var(--tx) var(--p),var(--fill) var(--p))}

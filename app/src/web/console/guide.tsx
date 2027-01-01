@@ -13,6 +13,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react';
+import {markGift} from '../../shared/gift.ts';
 import type {Card, Story, Wire} from '../../shared/types.ts';
 import {Btn, I, Ico, toast} from './kit';
 import {act, call, discard, edit, flush, get, useWorld, type World} from './net';
@@ -738,7 +739,7 @@ const STEPS: Step[] = [
     page: 'link',
     kind: 'see',
     title: '连接直播间',
-    text: '扫码登录，填直播间号，点“连接”，变绿点就好了。建议用小号；不登录收不到礼物。',
+    text: '扫码登录，填直播间号，点“连接”，变绿点就好了。建议用小号；没登录收不到礼物，弹幕也会漏。',
     targets: () => qAll('.app #g-room'),
   },
   {
@@ -795,7 +796,7 @@ const STEPS: Step[] = [
     kind: 'see',
     key: true,
     title: '礼物加票和加好感',
-    text: '礼物加票、礼物加好感默认都开着，不想让礼物影响结果就关掉。',
+    text: '投票时礼物只加票、不加好感；没在投票时才会加好感。默认都开着，不需要就关掉。',
     targets: () => qAll('.app #g-gv, .app #g-ga'),
   },
   {
@@ -804,11 +805,11 @@ const STEPS: Step[] = [
     page: 'set',
     kind: 'do',
     key: true,
-    title: '选 1 号代表礼物',
-    text: '给 1 号选一种代表礼物，观众送了就直接投 1 号，不用发弹幕。',
-    hint: '点“代表 1 号的礼物”右边的下拉框，选“小花花”或“小星星”。',
-    targets: () => qAll('.app #g-p1'),
-    finger: (_ctx, box) => tapAt(qOne('.app #st-pick-1'), box),
+    title: '给 1 号选礼物',
+    text: '标成“1 号”的礼物，观众送了就直接给 1 号加票，不用发弹幕。每边都能选好几种。',
+    hint: '点“小花花”后面的“1 号”。',
+    targets: () => qAll('.app .gr[data-gift-row]').slice(0, 1),
+    finger: (_ctx, box) => tapAt(qOne('.app .gr[data-gift-row] .seg button'), box),
     enter: (ctx, w) => {
       let gift = w.project.gift;
       if (!gift.votes || !gift.table.length) {
@@ -822,25 +823,17 @@ const STEPS: Step[] = [
         edit({gift});
         flush();
       }
-      ctx.basePick0 = gift.pick[0];
+      ctx.basePick0 = gift.pick[0].join();
     },
     check: (ctx, w) => {
-      const p0 = w.project.gift.pick[0];
-      return p0 !== '' && p0 !== ctx.basePick0;
+      const now = w.project.gift.pick[0];
+      return now.length > 0 && now.join() !== ctx.basePick0;
     },
     skip: (_ctx, w) => {
       const g = w.project.gift;
-      const first = g.table.find(x => x.id !== g.pick[0]) ?? g.table[0];
+      const first = g.table.find(x => !g.pick[0].includes(x.id));
       if (!first) return;
-      const pick: [string, string] = [first.id, g.pick[1] === first.id ? '' : g.pick[1]];
-      edit({
-        gift: {
-          ...g,
-          votes: true,
-          pick,
-          table: g.table.map(x => (x.id === first.id ? {...x, votes: Math.max(1, x.votes)} : x)),
-        },
-      });
+      edit({gift: {...markGift(g, first.id, 1), votes: true}});
       flush();
     },
   },
@@ -851,7 +844,7 @@ const STEPS: Step[] = [
     kind: 'see',
     key: true,
     title: '添加直播间礼物',
-    text: '点“添加礼物”挑直播间的礼物，再填加几票、加多少好感；不填就不会加。',
+    text: '点“添加礼物”挑直播间的礼物，再选算 1 号、2 号，还是只加好感。投票时送的“只加好感”礼物，会等投完再加。',
     targets: () => qAll('.app #g-table-head, .app #g-table-add'),
   },
 ];

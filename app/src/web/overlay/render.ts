@@ -1,4 +1,5 @@
 import type {Fx, OverlayState} from '../../shared/types.ts';
+import {signedAff, toMilli} from '../../shared/aff.ts';
 
 /** 直播画面。OBS 页面和中控台里的小预览共用这一份，保证两边长得一样。
     画布固定 1920×1080，外面怎么缩放都不影响比例。 */
@@ -8,7 +9,7 @@ const HEART = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20.6C5.2
 const WAVE = 'M0 14C75 0 225 0 300 14S525 28 600 14 825 0 900 14s225 14 300 0';
 const BOX = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8h18v4H3zM12 8v13M5 12v9h14v-9M7.5 8a2.5 2.5 0 0 1 0-5C11 3 12 8 12 8s1-5 4.5-5a2.5 2.5 0 0 1 0 5"/></svg>';
 const opt = (n: number) => `<div class="opt o${n}"><div class="tank"><div class="fill"><svg class="wave" viewBox="0 0 1200 28" preserveAspectRatio="none"><path d="${WAVE}V28H0z"/><path class="crest" d="${WAVE}"/></svg></div></div>
-  <div class="txt"><div class="top"><b class="no">${n}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong></strong><p><span></span><i>${BOX}<img alt="" referrerpolicy="no-referrer"></i><b></b></p></div></div>`;
+  <div class="txt"><div class="top"><b class="no">${n}</b><span class="cnt"><b>0</b><small>票</small></span></div><strong></strong><p><span></span><u></u><b></b></p></div></div>`;
 const HTML = `<div class="aff"><div class="ava">${HEART}</div><div class="who"><span></span><b></b></div><div class="bar"><i></i></div></div>
   <div class="strip"></div><div class="hud"><div class="face">${HEART}</div><div class="cap nm"><span></span></div>
     <div class="cap num"><div class="tube"><i></i></div><em>${HEART}</em><b><span></span><small>/100</small></b><u><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 6v12M6 12h12"/></svg></u></div></div>
@@ -34,7 +35,12 @@ export function mountOverlay(host: HTMLElement): Overlay {
   const $ = <T extends Element = HTMLElement>(q: string) => ov.querySelector(q) as T;
   const aff = $('.aff'), ava = $('.ava'), who = $('.who span'), val = $('.who b'), bar = $('.bar i'), title = $('.ask h3'), ring = $('.ring'), go = $<SVGCircleElement>('.go'), secs = $('.ring b'), hud = $('.hud'), face = $('.face'), nick = $('.nm span'), num = $('.num'), hval = $('.num b span'), tube = $('.tube i'), fin = $('.fin'), finText = $('.fin b');
   const opts = [$('.o1'), $('.o2')], fills = opts.map(o => o.querySelector('.fill') as HTMLElement), nums = opts.map(o => o.querySelector('.cnt b') as HTMLElement), names = opts.map(o => o.querySelector('strong') as HTMLElement), hows = opts.map(o => o.querySelector('p') as HTMLElement);
-  for (const p of hows) { const im = p.querySelector('img')!; im.onload = () => p.classList.add('pic'); im.onerror = () => p.classList.remove('pic'); }
+  /** 礼物图标：图片读到之前、读不到时都用通用的礼物盒 */
+  const icon = (src: string) => {
+    const i = document.createElement('i'); i.innerHTML = BOX + '<img alt="" referrerpolicy="no-referrer">';
+    const im = i.querySelector('img')!; im.onload = () => i.classList.add('pic'); im.onerror = () => i.classList.remove('pic'); if (src) im.src = src; return i;
+  };
+  const picked = ['', ''];
   const cur = {f: [0, 0], v: [0, 0], aff: -1, left: 0};
   /** 样式和第一份状态都到了才露面，免得先闪一下空的选项框；那几帧不做过渡 */
   let boot = 1;
@@ -50,11 +56,11 @@ export function mountOverlay(host: HTMLElement): Overlay {
     const v = s!.vote!, key = JSON.stringify([v.question, v.options, shape(), v.small, v.gifts, v.chat, s!.look.showQuestion]);
     if (key === textKey) return; textKey = key;
     text(title, v.question); if (v.small) fit(title, 46, 26, () => title.scrollHeight <= 150); else fit(title, 54, 20, () => title.scrollWidth <= 1180);
-    // 怎么投：弹幕、代表礼物，有哪样写哪样
+    // 怎么投：弹幕、礼物，有哪样写哪样；只有一种礼物时写名字，多种时图标并排
     hows.forEach((p, i) => {
-      const g = v.gifts[i], im = p.querySelector('img')!; p.dataset.gift = String(!!g); p.hidden = !g && !v.chat;
-      text(p.querySelector('span')!, g ? (v.chat ? `发弹幕 ${i + 1} 或送` : '送') : `发送弹幕 ${i + 1}，投 ${i + 1} 号选项`); text(p.querySelector('b')!, g?.name ?? '');
-      if ((im.getAttribute('src') ?? '') !== (g?.icon ?? '')) { p.classList.remove('pic'); if (g?.icon) im.src = g.icon; else im.removeAttribute('src'); }
+      const {list, more} = v.gifts[i], n = list.length, pics = JSON.stringify(list.map(g => g.icon)), row = p.querySelector('u')!; p.dataset.gift = String(n > 0); p.hidden = !n && !v.chat;
+      text(p.querySelector('span')!, n ? (v.chat ? `发弹幕 ${i + 1} 或送` : '送') : `发送弹幕 ${i + 1}，投 ${i + 1} 号选项`); text(p.querySelector('b')!, n === 1 ? list[0].name : more ? '+' + more : '');
+      if (picked[i] !== pics) { picked[i] = pics; row.replaceChildren(...list.map(g => icon(g.icon))); }
     });
     names.forEach((n, i) => { const wide = shape() === 'column'; text(n, v.options[i]); fit(n, wide ? 48 : 52, 26, () => n.scrollHeight <= (wide ? 62 : 128) && n.scrollWidth <= n.clientWidth + 1); });
   };
@@ -66,7 +72,11 @@ export function mountOverlay(host: HTMLElement): Overlay {
     const dt = Math.min(.1, (now - last) / 1000); last = now; if (!s) return;
     const v = s.vote, sp = SPEED[s.look.speed];
     if (cur.aff < 0) cur.aff = s.aff;
-    cur.aff = ease(cur.aff, s.aff, dt, .26 * sp); const at = `translateX(${(cur.aff - 100).toFixed(2)}%)`, n = String(Math.round(cur.aff)); css(bar, 'transform', at); css(tube, 'transform', at); text(val, n); text(hval, n);
+    cur.aff = ease(cur.aff, s.aff, dt, .26 * sp);
+    const at = `translateX(${(cur.aff - 100).toFixed(3)}%)`;
+    const affInt = cur.aff === s.aff ? Math.floor(toMilli(s.aff) / 1000) : Math.floor(cur.aff + 1e-9);
+    const n = String(affInt);
+    css(bar, 'transform', at); css(tube, 'transform', at); text(val, n); text(hval, n);
     if (!v) return;
     const sum = Math.max(v.votes[0] + v.votes[1], s.floor, 1);
     for (const i of [0, 1]) {
@@ -113,7 +123,7 @@ export function mountOverlay(host: HTMLElement): Overlay {
     fx(f) {
       if (f.type === 'gift' && s?.vote) pop(opts[f.side - 1], '+' + f.votes, 'gift', -70);
       if (f.type === 'aff' && f.delta && s && s.look.bar !== 'off') {
-        const top = s.look.barStyle === 'top'; pop(top ? num : aff, (f.delta > 0 ? '+' : '−') + Math.abs(f.delta), f.delta > 0 ? 'rise' : 'fall', top ? -10 : -50);
+        const top = s.look.barStyle === 'top'; pop(top ? num : aff, signedAff(f.delta), f.delta > 0 ? 'rise' : 'fall', top ? -10 : -50);
         if (top) hud.querySelectorAll('em,u').forEach((e, i) => e.animate([{transform: 'scale(1)'}, {transform: i ? 'scale(1.3) rotate(90deg)' : 'scale(1.28)', offset: .35}, {transform: i ? 'scale(1) rotate(90deg)' : 'scale(1)'}], {duration: 520 * SPEED[s!.look.speed], easing: 'cubic-bezier(.3,.8,.4,1)'}));
       }
     },

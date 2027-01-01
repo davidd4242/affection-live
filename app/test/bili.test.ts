@@ -5,7 +5,8 @@ import { brotliCompressSync, deflateSync } from 'node:zlib';
 
 import type { Clock, LiveEvent } from '../src/core/api.ts';
 import type { BiliDeps, HttpFetch, HttpResponse, WsFactory, WsSocket } from '../src/core/bili/deps.ts';
-import { parseLiveEvent } from '../src/core/bili/event.ts';
+import { parseLiveEvents } from '../src/core/bili/event.ts';
+import { readPbMessage } from '../src/core/bili/pb.ts';
 import { getRoomGiftsWithDeps, getUserWithDeps } from '../src/core/bili/http.ts';
 import * as biliPublic from '../src/core/bili/index.ts';
 import {
@@ -281,21 +282,113 @@ describe('二进制封包与解包', () => {
   });
 });
 
+// ───────── 测试用最小 protobuf 编码小工具 ─────────
+
+function encodeVarint(val: bigint): Buffer {
+  let v = val < 0n ? (1n << 64n) + val : val;
+  const bytes: number[] = [];
+  do {
+    let b = Number(v & 0x7fn);
+    v >>= 7n;
+    if (v > 0n) b |= 0x80;
+    bytes.push(b);
+  } while (v > 0n);
+  return Buffer.from(bytes);
+}
+
+function pbTag(field: number, wire: number): Buffer {
+  return encodeVarint((BigInt(field) << 3n) | BigInt(wire));
+}
+
+function pbVarint(field: number, val: bigint | number): Buffer {
+  return Buffer.concat([pbTag(field, 0), encodeVarint(BigInt(val))]);
+}
+
+function pbFixed64(field: number, buf8: Buffer): Buffer {
+  return Buffer.concat([pbTag(field, 1), buf8]);
+}
+
+function pbBytes(field: number, data: Buffer): Buffer {
+  return Buffer.concat([pbTag(field, 2), encodeVarint(BigInt(data.length)), data]);
+}
+
+function pbStringField(field: number, text: string): Buffer {
+  return pbBytes(field, Buffer.from(text, 'utf8'));
+}
+
+function pbFixed32(field: number, buf4: Buffer): Buffer {
+  return Buffer.concat([pbTag(field, 5), buf4]);
+}
+
+type TestGiftItem = {
+  giftId?: bigint | number;
+  giftName?: string;
+  num?: bigint | number;
+  coinType?: string;
+  tid?: string;
+  extra?: Buffer[];
+};
+
+function encodeGiftItem(item: TestGiftItem): Buffer {
+  const parts: Buffer[] = [];
+  if (item.giftId !== undefined) parts.push(pbVarint(1, item.giftId));
+  if (item.giftName !== undefined) parts.push(pbStringField(2, item.giftName));
+  if (item.num !== undefined) parts.push(pbVarint(3, item.num));
+  if (item.coinType !== undefined) parts.push(pbStringField(8, item.coinType));
+  if (item.tid !== undefined) parts.push(pbStringField(9, item.tid));
+  if (item.extra) parts.push(...item.extra);
+  return Buffer.concat(parts);
+}
+
+function encodeBlindGift(origId?: bigint | number, origName?: string, extra: Buffer[] = []): Buffer {
+  const parts: Buffer[] = [];
+  if (origId !== undefined) parts.push(pbVarint(2, origId));
+  if (origName !== undefined) parts.push(pbStringField(3, origName));
+  parts.push(...extra);
+  return Buffer.concat(parts);
+}
+
+function encodeSenderUinfo(uid: bigint | number, extra: Buffer[] = []): Buffer {
+  return Buffer.concat([pbVarint(1, uid), ...extra]);
+}
+
+function encodeSendGiftV2(opts: {
+  uid?: bigint | number;
+  uname?: string;
+  blindGift?: Buffer;
+  gifts?: Buffer[];
+  sw?: boolean;
+  senderUinfo?: Buffer;
+  extra?: Buffer[];
+}): Buffer {
+  const parts: Buffer[] = [];
+  if (opts.uid !== undefined) parts.push(pbVarint(1, opts.uid));
+  if (opts.uname !== undefined) parts.push(pbStringField(2, opts.uname));
+  if (opts.blindGift) parts.push(pbBytes(9, opts.blindGift));
+  if (opts.gifts) {
+    for (const g of opts.gifts) parts.push(pbBytes(10, g));
+  }
+  if (opts.sw !== undefined) parts.push(pbVarint(11, opts.sw ? 1 : 0));
+  if (opts.senderUinfo) parts.push(pbBytes(15, opts.senderUinfo));
+  if (opts.extra) parts.push(...opts.extra);
+  return Buffer.concat(parts);
+}
+
 // ───────── 2. 事件转换 ─────────
 
 describe('事件转换', () => {
   it('解析 DANMU_MSG（含冒号后缀和 uid=0 回退用户名）', () => {
-    const ev1 = parseLiveEvent({
+    const ev1 = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [[], '1', [12345, '观众甲']],
     });
-    assert.deepEqual(ev1, { kind: 'chat', uid: '12345', name: '观众甲', text: '1', sim: false });
+    assert.deepEqual(ev1, [{ kind: 'chat', uid: '12345', name: '观众甲', text: '1', sim: false }]);
 
-    const ev2 = parseLiveEvent({
+    const ev2 = parseLiveEvents({
       cmd: 'DANMU_MSG:4:0:2:2:2:0',
       info: [[], '2', [0, '匿名观众']],
     });
-    assert.deepEqual(ev2, { kind: 'chat', uid: '匿名观众', name: '匿名观众', text: '2', sim: false });
+    assert.deepEqual(ev2, [{ kind: 'chat', uid: '匿名观众', name: '匿名观众', text: '2', sim: false }]);
   });
 
   it('DANMU_MSG 未登录匿名摘要：同打码名可区分、双来源与前导零一致、非法回退名字、登录仍用真实 uid', () => {
@@ -307,11 +400,11 @@ describe('事件转换', () => {
     };
 
     // 两个同打码名字但摘要不同的人，得到不同的 uid
-    const p1 = parseLiveEvent({
+    const [p1] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('a1b2c3d4'), '1', [0, '某***']],
     });
-    const p2 = parseLiveEvent({
+    const [p2] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('b5c6d7e8'), '2', [0, '某***']],
     });
@@ -322,11 +415,11 @@ describe('事件转换', () => {
     assert.notEqual(p1.uid, p2.uid);
 
     // 同一个人分别通过 info[0][7] 与 extra.user_hash，结果完全一致（含最大 32 位值）
-    const fromHex = parseLiveEvent({
+    const [fromHex] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('FFFFFFFF'), '1', [0, '某***']],
     });
-    const fromExtra = parseLiveEvent({
+    const [fromExtra] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('', JSON.stringify({ user_hash: '4294967295' })), '1', [undefined, '某***']],
     });
@@ -334,15 +427,15 @@ describe('事件转换', () => {
     assert.equal(fromExtra?.uid, 'h:ffffffff');
 
     // 前导零与大小写归一化：info[0][7] 与 extra.user_hash（0x001a2b = 6699）结果一致
-    const leadZero8 = parseLiveEvent({
+    const [leadZero8] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('00001A2B'), '1', [0, '某***']],
     });
-    const leadZeroShort = parseLiveEvent({
+    const [leadZeroShort] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('01a2b'), '1', [0, '某***']],
     });
-    const fromDec = parseLiveEvent({
+    const [fromDec] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta(null, JSON.stringify({ user_hash: '6699' })), '1', [0, '某***']],
     });
@@ -363,7 +456,7 @@ describe('事件转换', () => {
       makeMeta('', JSON.stringify({ user_hash: '1a2b' })),
     ];
     for (const meta of invalidCases) {
-      const ev = parseLiveEvent({
+      const [ev] = parseLiveEvents({
         cmd: 'DANMU_MSG',
         info: [meta, '1', [0, '回退名***']],
       });
@@ -372,22 +465,22 @@ describe('事件转换', () => {
     }
 
     // info[0][7] 为全 0 时，若 extra.user_hash 合法则继续使用 extra
-    const fallbackToExtra = parseLiveEvent({
+    const [fallbackToExtra] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('00000000', JSON.stringify({ user_hash: '255' })), '1', [0, '某***']],
     });
     assert.equal(fallbackToExtra?.uid, 'h:ff');
 
     // 登录后有真实正数 uid 时，即使带摘要也仍用真实 uid
-    const loggedIn = parseLiveEvent({
+    const [loggedIn] = parseLiveEvents({
       cmd: 'DANMU_MSG',
       info: [makeMeta('a1b2c3d4', JSON.stringify({ user_hash: '2712847316' })), '1', [987654, '正式用户']],
     });
     assert.deepEqual(loggedIn, { kind: 'chat', uid: '987654', name: '正式用户', text: '1', sim: false });
   });
 
-  it('解析 SEND_GIFT（含普通礼物、盲盒、uid=0、缺失 tid）', () => {
-    const normal = parseLiveEvent({
+  it('解析旧 SEND_GIFT（含普通礼物、盲盒、盲盒名、uid=0、缺失 tid）', () => {
+    const normal = parseLiveEvents({
       cmd: 'SEND_GIFT',
       data: {
         giftId: 31036,
@@ -399,19 +492,21 @@ describe('事件转换', () => {
         blind_gift: null,
       },
     });
-    assert.deepEqual(normal, {
-      kind: 'gift',
-      uid: '888',
-      name: '观众乙',
-      tid: 't-001',
-      gift: '31036',
-      giftName: '小花花',
-      count: 5,
-      box: '',
-      sim: false,
-    });
+    assert.deepEqual(normal, [
+      {
+        kind: 'gift',
+        uid: '888',
+        name: '观众乙',
+        tid: 't-001',
+        gift: '31036',
+        giftName: '小花花',
+        count: 5,
+        box: '',
+        sim: false,
+      },
+    ]);
 
-    const blind = parseLiveEvent({
+    const blind = parseLiveEvents({
       cmd: 'SEND_GIFT',
       data: {
         giftId: 31500,
@@ -419,84 +514,348 @@ describe('事件转换', () => {
         num: 2,
         uid: 0,
         uname: '某***',
-        blind_gift: { original_gift_id: 32000 },
+        blind_gift: { original_gift_id: 32000, original_gift_name: '心动盲盒' },
       },
     });
-    assert.deepEqual(blind, {
-      kind: 'gift',
-      uid: '某***',
-      name: '某***',
-      tid: '',
-      gift: '31500',
-      giftName: '爆出礼物',
-      count: 2,
-      box: '32000',
-      sim: false,
+    assert.deepEqual(blind, [
+      {
+        kind: 'gift',
+        uid: '某***',
+        name: '某***',
+        tid: '',
+        gift: '31500',
+        giftName: '爆出礼物',
+        count: 2,
+        box: '32000',
+        boxName: '心动盲盒',
+        sim: false,
+      },
+    ]);
+  });
+
+  it('解析 SEND_GIFT_V2（单个礼物、多个礼物、同 tid 去重后缀、盲盒、冒号后缀、无 pb 回退旧结构）', () => {
+    // 1. 单个礼物
+    const singlePb = encodeSendGiftV2({
+      uid: 123456,
+      uname: '礼物观众',
+      gifts: [encodeGiftItem({ giftId: 34102, giftName: '人气票', num: 3, coinType: 'gold', tid: 'v2-t1' })],
+      sw: true,
     });
+    assert.deepEqual(
+      parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: singlePb.toString('base64') } }),
+      [
+        {
+          kind: 'gift',
+          uid: '123456',
+          name: '礼物观众',
+          tid: 'v2-t1',
+          gift: '34102',
+          giftName: '人气票',
+          count: 3,
+          box: '',
+          sim: false,
+        },
+      ],
+    );
+
+    // 2. 多个礼物 + 相同 tid 从第二个起加后缀区分，第一个保持原样；空 tid 保持为空
+    const multiPb = encodeSendGiftV2({
+      uid: 777,
+      uname: '连送观众',
+      gifts: [
+        encodeGiftItem({ giftId: 31036, giftName: '小花花', num: 2, coinType: 'gold', tid: 'same-tid' }),
+        encodeGiftItem({ giftId: 35534, giftName: '打call', num: 1, coinType: 'gold', tid: 'same-tid' }),
+        encodeGiftItem({ giftId: 35520, giftName: '比心', num: 4, coinType: 'gold', tid: 'same-tid' }),
+        encodeGiftItem({ giftId: 30606, giftName: '泡泡机', num: 1, coinType: 'gold', tid: '' }),
+      ],
+      sw: true,
+    });
+    assert.deepEqual(
+      parseLiveEvents({ cmd: 'SEND_GIFT_V2:1:0', data: { pb: multiPb.toString('base64') } }),
+      [
+        { kind: 'gift', uid: '777', name: '连送观众', tid: 'same-tid', gift: '31036', giftName: '小花花', count: 2, box: '', sim: false },
+        { kind: 'gift', uid: '777', name: '连送观众', tid: 'same-tid#2', gift: '35534', giftName: '打call', count: 1, box: '', sim: false },
+        { kind: 'gift', uid: '777', name: '连送观众', tid: 'same-tid#3', gift: '35520', giftName: '比心', count: 4, box: '', sim: false },
+        { kind: 'gift', uid: '777', name: '连送观众', tid: '', gift: '30606', giftName: '泡泡机', count: 1, box: '', sim: false },
+      ],
+    );
+
+    // 3. 盲盒（original_gift_id + original_gift_name）
+    const blindPb = encodeSendGiftV2({
+      uid: 999,
+      uname: '盲盒观众',
+      blindGift: encodeBlindGift(32251, '心动盲盒'),
+      gifts: [encodeGiftItem({ giftId: 31164, giftName: '粉丝团灯牌', num: 1, coinType: 'gold', tid: 'box-t1' })],
+      sw: true,
+    });
+    assert.deepEqual(
+      parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: blindPb.toString('base64') } }),
+      [
+        {
+          kind: 'gift',
+          uid: '999',
+          name: '盲盒观众',
+          tid: 'box-t1',
+          gift: '31164',
+          giftName: '粉丝团灯牌',
+          count: 1,
+          box: '32251',
+          boxName: '心动盲盒',
+          sim: false,
+        },
+      ],
+    );
+
+    // 4. 没有 pb 而 data 是旧结构时按旧结构读
+    assert.deepEqual(
+      parseLiveEvents({
+        cmd: 'SEND_GIFT_V2',
+        data: { giftId: 31036, giftName: '小花花', num: 2, uid: 55, uname: '旧格式', tid: 'legacy-1' },
+      }),
+      [
+        {
+          kind: 'gift',
+          uid: '55',
+          name: '旧格式',
+          tid: 'legacy-1',
+          gift: '31036',
+          giftName: '小花花',
+          count: 2,
+          box: '',
+          sim: false,
+        },
+      ],
+    );
+  });
+
+  it('SEND_GIFT_V2：switch 为假/缺失忽略、uid=0 回退 sender_uinfo 和用户名、超过 2^53 的 uid、跳过未知字段', () => {
+    // switch=false 和未写 switch 都忽略
+    const swFalse = encodeSendGiftV2({
+      uid: 100,
+      uname: '甲',
+      gifts: [encodeGiftItem({ giftId: 1, giftName: '花', num: 1, tid: 't1' })],
+      sw: false,
+    });
+    const swMissing = encodeSendGiftV2({
+      uid: 100,
+      uname: '甲',
+      gifts: [encodeGiftItem({ giftId: 1, giftName: '花', num: 1, tid: 't2' })],
+    });
+    assert.deepEqual(parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: swFalse.toString('base64') } }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: swMissing.toString('base64') } }), []);
+
+    // uid=0 时先看 sender_uinfo.uid，再回退 uname
+    const uidFromSender = encodeSendGiftV2({
+      uid: 0,
+      uname: '用户A',
+      senderUinfo: encodeSenderUinfo(9007199254740995n),
+      gifts: [encodeGiftItem({ giftId: 1, giftName: '花', num: 1, tid: 't3' })],
+      sw: true,
+    });
+    assert.equal(parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: uidFromSender.toString('base64') } })[0]?.uid, '9007199254740995');
+
+    const uidFallbackName = encodeSendGiftV2({
+      uid: 0,
+      uname: '游客名',
+      senderUinfo: encodeSenderUinfo(0),
+      gifts: [encodeGiftItem({ giftId: 1, giftName: '花', num: 1, tid: 't4' })],
+      sw: true,
+    });
+    assert.equal(parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: uidFallbackName.toString('base64') } })[0]?.uid, '游客名');
+
+    // 顶层 uid 超过 2^53（Number.MAX_SAFE_INTEGER = 9007199254740991）精确保留
+    const bigUid = 354612345678901234n;
+    const bigUidPb = encodeSendGiftV2({
+      uid: bigUid,
+      uname: '大号观众',
+      gifts: [encodeGiftItem({ giftId: 34102, giftName: '人气票', num: 2, tid: 'big-1' })],
+      sw: true,
+    });
+    assert.equal(parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: bigUidPb.toString('base64') } })[0]?.uid, '354612345678901234');
+
+    // 未知字段（线型 0/1/2/5 全覆盖）在外层与嵌套消息里都能安全跳过
+    const unknownFields = [
+      pbVarint(30, 123456789n),
+      pbFixed64(31, Buffer.from([1, 2, 3, 4, 5, 6, 7, 8])),
+      pbStringField(32, 'unknown-bytes-payload'),
+      pbFixed32(33, Buffer.from([9, 10, 11, 12])),
+    ];
+    const withUnknown = encodeSendGiftV2({
+      uid: 8888,
+      uname: '带未知字段',
+      blindGift: encodeBlindGift(32000, '神秘盒', unknownFields),
+      gifts: [
+        encodeGiftItem({
+          giftId: 34102,
+          giftName: '人气票',
+          num: 5,
+          coinType: 'gold',
+          tid: 'unk-1',
+          extra: unknownFields,
+        }),
+      ],
+      sw: true,
+      senderUinfo: encodeSenderUinfo(9999, unknownFields),
+      extra: unknownFields,
+    });
+    assert.deepEqual(
+      parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: withUnknown.toString('base64') } }),
+      [
+        {
+          kind: 'gift',
+          uid: '8888',
+          name: '带未知字段',
+          tid: 'unk-1',
+          gift: '34102',
+          giftName: '人气票',
+          count: 5,
+          box: '32000',
+          boxName: '神秘盒',
+          sim: false,
+        },
+      ],
+    );
+  });
+
+  it('pb 读取器与 SEND_GIFT_V2 面对截断、超长 varint、非法线型和乱码安全返回空且不抛错', () => {
+    const valid = encodeSendGiftV2({
+      uid: 123,
+      uname: '正常',
+      blindGift: encodeBlindGift(900, '盲盒'),
+      gifts: [encodeGiftItem({ giftId: 31036, giftName: '小花花', num: 2, tid: 'ok' })],
+      sw: true,
+      extra: [pbFixed64(20, Buffer.alloc(8)), pbFixed32(21, Buffer.alloc(4))],
+    });
+
+    // 任意长度截断（只要不是恰好落在完整字段边界上就会失败，且永不抛异常）
+    for (let len = 1; len < valid.length; len += 1) {
+      const slice = valid.subarray(0, len);
+      assert.doesNotThrow(() => {
+        readPbMessage(slice, () => {});
+        parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: slice.toString('base64') } });
+      });
+    }
+    // 明确截断的 length-delimited、fixed64、fixed32、varint
+    assert.equal(readPbMessage(Buffer.from([0x12, 0x05, 0x61, 0x62]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([0x09, 1, 2, 3]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([0x0d, 1, 2]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([0x08, 0x80]), () => {}), false);
+
+    // 超长 varint（11 字节、第 10 字节 > 1）
+    assert.equal(
+      readPbMessage(Buffer.from([0x08, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x01]), () => {}),
+      false,
+    );
+    assert.equal(
+      readPbMessage(Buffer.from([0x08, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x81, 0x02]), () => {}),
+      false,
+    );
+
+    // 非法线型（3/4/6/7）和 0 号字段
+    assert.equal(readPbMessage(Buffer.from([(1 << 3) | 3]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([(1 << 3) | 4]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([(1 << 3) | 6]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([(1 << 3) | 7]), () => {}), false);
+    assert.equal(readPbMessage(Buffer.from([0x00, 0x01]), () => {}), false);
+
+    // 乱码 base64、非法类型、截断 pb 会触发 onBadGift（只传消息名），而 switch=false 不触发
+    const badCmds: string[] = [];
+    for (const badPb of ['!!!乱码@@@', 'not=valid=b64', 'a', valid.subarray(0, valid.length - 3).toString('base64'), 12345, {}]) {
+      assert.deepEqual(
+        parseLiveEvents({ cmd: 'SEND_GIFT_V2:1', data: { pb: badPb } }, (c) => badCmds.push(c)),
+        [],
+      );
+    }
+    assert.deepEqual(badCmds, [
+      'SEND_GIFT_V2',
+      'SEND_GIFT_V2',
+      'SEND_GIFT_V2',
+      'SEND_GIFT_V2',
+      'SEND_GIFT_V2',
+      'SEND_GIFT_V2',
+    ]);
+    const swFalseOnly = encodeSendGiftV2({
+      uid: 1,
+      uname: '甲',
+      gifts: [encodeGiftItem({ giftId: 1, giftName: '花', num: 1, tid: 'sw' })],
+      sw: false,
+    });
+    const swBad: string[] = [];
+    assert.deepEqual(
+      parseLiveEvents({ cmd: 'SEND_GIFT_V2', data: { pb: swFalseOnly.toString('base64') } }, (c) => swBad.push(c)),
+      [],
+    );
+    assert.deepEqual(swBad, []);
   });
 
   it('解析 GUARD_BUY 三档大航海，忽略 COMBO_SEND 和 SUPER_CHAT_MESSAGE', () => {
     assert.deepEqual(
-      parseLiveEvent({
+      parseLiveEvents({
         cmd: 'GUARD_BUY',
         data: { uid: 11, username: '船员一', guard_level: 3, num: 1 },
       }),
-      {
-        kind: 'gift',
-        uid: '11',
-        name: '船员一',
-        tid: '',
-        gift: 'guard-3',
-        giftName: '舰长',
-        count: 1,
-        box: '',
-        sim: false,
-      },
+      [
+        {
+          kind: 'gift',
+          uid: '11',
+          name: '船员一',
+          tid: '',
+          gift: 'guard-3',
+          giftName: '舰长',
+          count: 1,
+          box: '',
+          sim: false,
+        },
+      ],
     );
     assert.deepEqual(
-      parseLiveEvent({
+      parseLiveEvents({
         cmd: 'GUARD_BUY',
         data: { uid: 12, username: '船员二', guard_level: 2, num: 2 },
       }),
-      {
-        kind: 'gift',
-        uid: '12',
-        name: '船员二',
-        tid: '',
-        gift: 'guard-2',
-        giftName: '提督',
-        count: 2,
-        box: '',
-        sim: false,
-      },
+      [
+        {
+          kind: 'gift',
+          uid: '12',
+          name: '船员二',
+          tid: '',
+          gift: 'guard-2',
+          giftName: '提督',
+          count: 2,
+          box: '',
+          sim: false,
+        },
+      ],
     );
     assert.deepEqual(
-      parseLiveEvent({
+      parseLiveEvents({
         cmd: 'GUARD_BUY',
         data: { uid: 13, username: '船员三', guard_level: 1, num: 1 },
       }),
-      {
-        kind: 'gift',
-        uid: '13',
-        name: '船员三',
-        tid: '',
-        gift: 'guard-1',
-        giftName: '总督',
-        count: 1,
-        box: '',
-        sim: false,
-      },
+      [
+        {
+          kind: 'gift',
+          uid: '13',
+          name: '船员三',
+          tid: '',
+          gift: 'guard-1',
+          giftName: '总督',
+          count: 1,
+          box: '',
+          sim: false,
+        },
+      ],
     );
 
-    assert.equal(parseLiveEvent({ cmd: 'COMBO_SEND', data: { gift_id: 1, combo_num: 10 } }), null);
-    assert.equal(parseLiveEvent({ cmd: 'SUPER_CHAT_MESSAGE', data: { message: '你好' } }), null);
-    assert.equal(parseLiveEvent({ cmd: 'SUPER_CHAT_MESSAGE:1', data: { message: '你好' } }), null);
-    assert.equal(parseLiveEvent({ cmd: 'INTERACT_WORD', data: {} }), null);
-    assert.equal(parseLiveEvent({ cmd: 'GUARD_BUY', data: { uid: 1, username: '甲', guard_level: 9, num: 1 } }), null);
+    assert.deepEqual(parseLiveEvents({ cmd: 'COMBO_SEND', data: { gift_id: 1, combo_num: 10 } }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'SUPER_CHAT_MESSAGE', data: { message: '你好' } }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'SUPER_CHAT_MESSAGE:1', data: { message: '你好' } }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'INTERACT_WORD', data: {} }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'GUARD_BUY', data: { uid: 1, username: '甲', guard_level: 9, num: 1 } }), []);
     // 残缺或非法字段安全忽略
-    assert.equal(parseLiveEvent({ cmd: 'DANMU_MSG', info: ['only-one'] }), null);
-    assert.equal(parseLiveEvent({ cmd: 'SEND_GIFT', data: { giftId: 1, num: 0, uid: 1, uname: '甲' } }), null);
-    assert.equal(parseLiveEvent({ cmd: 'SEND_GIFT', data: null }), null);
+    assert.deepEqual(parseLiveEvents({ cmd: 'DANMU_MSG', info: ['only-one'] }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'SEND_GIFT', data: { giftId: 1, num: 0, uid: 1, uname: '甲' } }), []);
+    assert.deepEqual(parseLiveEvents({ cmd: 'SEND_GIFT', data: null }), []);
   });
 });
 
@@ -605,6 +964,43 @@ describe('getUser 与 getRoomGifts', () => {
     ]);
   });
 
+  it('getRoomGifts 同名同价去重只留第一个，同名不同价保留', async () => {
+    const { deps } = makeEnv((url) => {
+      if (url.includes('/Room/get_info')) {
+        return jsonResp({ code: 0, data: { room_id: 100, title: '间', parent_area_id: 1, area_id: 2 } });
+      }
+      if (url.includes('/giftPanel/roomGiftList')) {
+        return jsonResp({
+          code: 0,
+          data: {
+            gift_config: {
+              base_config: {
+                list: [
+                  { id: 34102, name: '人气票', price: 100, coin_type: 'gold', img_basic: 'https://a/p1.png' },
+                  { id: 33988, name: ' 人气票 ', price: 100, coin_type: 'gold', img_basic: 'https://a/p2.png' },
+                  { id: 31164, name: '粉丝团灯牌', price: 100, coin_type: 'gold', img_basic: 'https://a/f1.png' },
+                ],
+              },
+              room_config: [
+                { id: 34001, name: '粉丝团灯牌', price: 100, coin_type: 'gold', img_basic: 'https://a/f2.png' },
+                { id: 34002, name: '粉丝团灯牌', price: 1000, coin_type: 'gold', img_basic: 'https://a/f3.png' },
+              ],
+            },
+          },
+        });
+      }
+      throw new Error('unexpected url');
+    });
+
+    const list = await getRoomGiftsWithDeps('100', deps);
+    const nonGuard = list.filter((g) => !g.id.startsWith('guard-'));
+    assert.deepEqual(nonGuard, [
+      { id: '34102', name: '人气票', icon: 'https://a/p1.png', price: 1 },
+      { id: '31164', name: '粉丝团灯牌', icon: 'https://a/f1.png', price: 1 },
+      { id: '34002', name: '粉丝团灯牌', icon: 'https://a/f3.png', price: 10 },
+    ]);
+  });
+
   it('getRoomGifts 遇到不存在的房间报简体中文错误', async () => {
     const { deps } = makeEnv(() => jsonResp({ code: 1, message: 'room not found' }));
     await assert.rejects(() => getRoomGiftsWithDeps('999999999', deps), { message: '没有这个直播间' });
@@ -688,11 +1084,22 @@ describe('直播间连接与重连', () => {
       ['on', '', '晚上好测试间'],
     ]);
 
-    // 推送 zlib 与 brotli 压缩消息
+    // 推送 zlib 与 brotli 压缩消息（含坏 SEND_GIFT_V2 不影响后续多礼物消息）
+    const v2Multi = encodeSendGiftV2({
+      uid: 88,
+      uname: '双礼观众',
+      gifts: [
+        encodeGiftItem({ giftId: 34102, giftName: '人气票', num: 2, coinType: 'gold', tid: 'ws-t1' }),
+        encodeGiftItem({ giftId: 31164, giftName: '粉丝团灯牌', num: 1, coinType: 'gold', tid: 'ws-t1' }),
+      ],
+      sw: true,
+    });
     sockets[0].emitMessage(
       wrapZlib(
         Buffer.concat([
           makeMsgPacket({ cmd: 'DANMU_MSG:4:0', info: [[], '1', [0, '游客甲']] }),
+          makeMsgPacket({ cmd: 'SEND_GIFT_V2', data: { pb: '!!!坏数据!!!' } }),
+          makeMsgPacket({ cmd: 'SEND_GIFT_V2:1', data: { pb: v2Multi.toString('base64') } }),
           makeMsgPacket({ cmd: 'COMBO_SEND', data: { gift_id: 1, combo_num: 9 } }),
         ]),
       ),
@@ -708,6 +1115,8 @@ describe('直播间连接与重连', () => {
 
     assert.deepEqual(received, [
       { kind: 'chat', uid: '游客甲', name: '游客甲', text: '1', sim: false },
+      { kind: 'gift', uid: '88', name: '双礼观众', tid: 'ws-t1', gift: '34102', giftName: '人气票', count: 2, box: '', sim: false },
+      { kind: 'gift', uid: '88', name: '双礼观众', tid: 'ws-t1#2', gift: '31164', giftName: '粉丝团灯牌', count: 1, box: '', sim: false },
       { kind: 'gift', uid: '77', name: '新舰长', tid: '', gift: 'guard-3', giftName: '舰长', count: 1, box: '', sim: false },
     ]);
 
@@ -1286,6 +1695,104 @@ describe('直播间连接与重连', () => {
     sockets[1].emitOpen();
     sockets[1].emitMessage(makeAuthReply(0));
     assert.deepEqual(states.at(-1), ['on', '', '波动间']);
+    room.disconnect();
+  });
+
+  it('根据 live_status 透传开播状态，缺失或非数字时不猜测（undefined）', async () => {
+    const cases: Array<{ name: string; liveStatus: unknown; expectLive: boolean | undefined }> = [
+      { name: '正在播', liveStatus: 1, expectLive: true },
+      { name: '未开播', liveStatus: 0, expectLive: false },
+      { name: '轮播中', liveStatus: 2, expectLive: false },
+      { name: '缺失字段', liveStatus: undefined, expectLive: undefined },
+      { name: '非数字', liveStatus: '1', expectLive: undefined },
+    ];
+
+    for (const c of cases) {
+      const { deps, sockets } = makeEnv((url) => {
+        if (url.includes('/Room/get_info')) {
+          const data: Record<string, unknown> = { room_id: 96001, title: c.name };
+          if (c.liveStatus !== undefined) data.live_status = c.liveStatus;
+          return jsonResp({ code: 0, data });
+        }
+        if (url.includes('/finger/spi')) return jsonResp({ code: 0, data: { b_3: 'B3', b_4: 'B4' } });
+        if (url.includes('/web-interface/nav')) {
+          return jsonResp({ code: -101, data: { isLogin: false, wbi_img: { img_url: WBI_IMG_1, sub_url: WBI_SUB_1 } } });
+        }
+        if (url.includes('/getDanmuInfo')) {
+          return jsonResp({ code: 0, data: { token: 'TOK_LIVE', host_list: [{ host: 'h0.example', wss_port: 443 }] } });
+        }
+        throw new Error('unexpected');
+      });
+
+      const states: Array<[string, string, string, boolean | undefined]> = [];
+      const room = createRoomWithDeps(
+        { state: (s, m, t, live) => states.push([s, m, t, live]), event() {} },
+        deps,
+      );
+      const p = room.connect('96001', '');
+      await flushMicrotasks();
+      sockets[0].emitOpen();
+      sockets[0].emitMessage(makeAuthReply(0));
+      await p;
+
+      assert.deepEqual(states.at(-1), ['on', '', c.name, c.expectLive]);
+      room.disconnect();
+      assert.deepEqual(states.at(-1), ['off', '', '', undefined]);
+    }
+  });
+
+  it('开播、下播消息更新状态且不断线，重复的不再推送；重连后再查一次，查不到沿用旧值', async () => {
+    let liveStatus: number | 'fail' = 0;
+    const { deps, sockets, clock } = makeEnv((url) => {
+      if (url.includes('/Room/get_info')) {
+        if (liveStatus === 'fail') throw new Error('net');
+        return jsonResp({ code: 0, data: { room_id: 97001, title: '等开播', live_status: liveStatus } });
+      }
+      if (url.includes('/finger/spi')) return jsonResp({ code: 0, data: { b_3: 'B3', b_4: 'B4' } });
+      if (url.includes('/web-interface/nav')) {
+        return jsonResp({ code: -101, data: { isLogin: false, wbi_img: { img_url: WBI_IMG_1, sub_url: WBI_SUB_1 } } });
+      }
+      if (url.includes('/getDanmuInfo')) {
+        return jsonResp({ code: 0, data: { token: 'T', host_list: [{ host: 'h0.example', wss_port: 443 }] } });
+      }
+      throw new Error('unexpected');
+    });
+    const states: Array<[string, boolean | undefined]> = [];
+    const room = createRoomWithDeps({ state: (s, _m, _t, live) => states.push([s, live]), event() {} }, deps);
+    const p = room.connect('97001', '');
+    await flushMicrotasks();
+    sockets[0].emitOpen();
+    sockets[0].emitMessage(makeAuthReply(0));
+    await p;
+    assert.deepEqual(states.at(-1), ['on', false]);
+
+    const n = states.length;
+    sockets[0].emitMessage(makeMsgPacket({ cmd: 'LIVE' }));
+    sockets[0].emitMessage(makeMsgPacket({ cmd: 'LIVE:1' }));
+    assert.deepEqual(states.slice(n), [['on', true]]);
+    sockets[0].emitMessage(makeMsgPacket({ cmd: 'PREPARING' }));
+    assert.deepEqual(states.slice(n), [['on', true], ['on', false]]);
+    assert.equal(sockets.length, 1);
+
+    // 断线期间开播了：重连后查到
+    liveStatus = 1;
+    sockets[0].emitClose();
+    await clock.advance(1000);
+    await flushMicrotasks();
+    sockets[1].emitOpen();
+    sockets[1].emitMessage(makeAuthReply(0));
+    await flushMicrotasks();
+    assert.deepEqual(states.at(-1), ['on', true]);
+
+    // 再断一次，查询失败：沿用“开播中”，也不影响重连
+    liveStatus = 'fail';
+    sockets[1].emitClose();
+    await clock.advance(1000);
+    await flushMicrotasks();
+    sockets[2].emitOpen();
+    sockets[2].emitMessage(makeAuthReply(0));
+    await flushMicrotasks();
+    assert.deepEqual(states.at(-1), ['on', true]);
     room.disconnect();
   });
 });

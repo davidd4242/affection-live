@@ -10,32 +10,13 @@ export function parseVote(text: string): Side {
   return 0;
 }
 
-export type ChatTallyResult = {
-  changed: boolean;
-  repeat: boolean;
-  released: number;
-  releasedText: string;
-};
-
-export type GiftTallyResult = {
-  side: Side;
-  held: boolean;
-};
-
-type Voter = {
-  side: Side;
-  giftVotes: number;
-  heldText: string;
-  heldCount: number;
-  counted: boolean;
-};
+type Voter = {side: Side; counted: boolean};
 
 export class Tally {
   readonly once: boolean;
   #voters = new Map<string, Voter>();
   #counts: Pair = [0, 0];
   #people = 0;
-  #held = 0;
 
   constructor(once: boolean) {
     this.once = once;
@@ -49,84 +30,34 @@ export class Tally {
     return this.#people;
   }
 
-  get held(): number {
-    return this.#held;
-  }
-
-  vote(uid: string, side: 1 | 2): ChatTallyResult {
+  #voter(uid: string): Voter {
     let v = this.#voters.get(uid);
     if (!v) {
-      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
-      this.#voters.set(uid, v);
-    }
-
-    if (v.side === 0) {
-      v.side = side;
-      if (!v.counted) {
-        v.counted = true;
-        this.#people += 1;
-      }
-      this.#counts[side - 1] += 1;
-      const released = v.giftVotes;
-      let releasedText = '';
-      if (released > 0) {
-        this.#counts[side - 1] += released;
-        this.#held -= released;
-        releasedText = v.heldCount > 1 ? '礼物' : v.heldText;
-        v.heldText = '';
-        v.heldCount = 0;
-      }
-      return {changed: true, repeat: false, released, releasedText};
-    }
-
-    if (v.side === side) {
-      if (this.once) {
-        return {changed: false, repeat: true, released: 0, releasedText: ''};
-      }
-      this.#counts[side - 1] += 1;
-      return {changed: true, repeat: false, released: 0, releasedText: ''};
-    }
-
-    // 改投时全部礼物票一并切过去；不限一票时历史弹幕票留在原边
-    const oldSide = v.side;
-    if (this.once) {
-      this.#counts[oldSide - 1] -= 1 + v.giftVotes;
-      this.#counts[side - 1] += 1 + v.giftVotes;
-    } else {
-      this.#counts[oldSide - 1] -= v.giftVotes;
-      this.#counts[side - 1] += 1 + v.giftVotes;
-    }
-    v.side = side;
-    return {changed: true, repeat: false, released: 0, releasedText: ''};
-  }
-
-  gift(uid: string, votes: number, text: string): GiftTallyResult {
-    let v = this.#voters.get(uid);
-    if (!v) {
-      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
-      this.#voters.set(uid, v);
-    }
-    v.giftVotes += votes;
-    if (v.side === 0) {
-      this.#held += votes;
-      v.heldCount += 1;
-      v.heldText = text;
-      return {side: 0, held: true};
-    }
-    this.#counts[v.side - 1] += votes;
-    return {side: v.side, held: false};
-  }
-
-  pickGift(uid: string, side: 1 | 2, votes: number): void {
-    let v = this.#voters.get(uid);
-    if (!v) {
-      v = {side: 0, giftVotes: 0, heldText: '', heldCount: 0, counted: false};
+      v = {side: 0, counted: false};
       this.#voters.set(uid, v);
     }
     if (!v.counted) {
       v.counted = true;
       this.#people += 1;
     }
+    return v;
+  }
+
+  /** 弹幕投票；每人只算一票时，重复发返回 false，改投会把原来那票搬过去 */
+  vote(uid: string, side: 1 | 2): boolean {
+    const v = this.#voter(uid);
+    if (this.once) {
+      if (v.side === side) return false;
+      if (v.side !== 0) this.#counts[v.side - 1] -= 1;
+    }
+    v.side = side;
+    this.#counts[side - 1] += 1;
+    return true;
+  }
+
+  /** 礼物票固定加在礼物自己那一边，不跟着弹幕改投走 */
+  gift(uid: string, side: 1 | 2, votes: number): void {
+    this.#voter(uid);
     this.#counts[side - 1] += votes;
   }
 }
@@ -151,12 +82,28 @@ export class TidCache {
   }
 }
 
+function findByTrimmedName(
+  table: Map<string, GiftRule>,
+  trimmedName: string,
+  nameTable?: Map<string, GiftRule>,
+): GiftRule | undefined {
+  if (!trimmedName) return undefined;
+  if (nameTable) return nameTable.get(trimmedName);
+  for (const rule of table.values()) {
+    if (rule.name.trim() === trimmedName) return rule;
+  }
+  return undefined;
+}
+
 export function lookupGiftRule(
   table: Map<string, GiftRule>,
   other: GiftSet['other'],
   giftId: string,
   boxId: string,
-): {id: string; votes: number; aff: number} {
+  giftName = '',
+  boxName = '',
+  nameTable?: Map<string, GiftRule>,
+): {id: string; votes: number; aff: number; icon: string} {
   if (giftId) {
     const byGift = table.get(giftId);
     if (byGift) return byGift;
@@ -165,5 +112,15 @@ export function lookupGiftRule(
     const byBox = table.get(boxId);
     if (byBox) return byBox;
   }
-  return {id: '', votes: other.votes, aff: other.aff};
+  const trimmedGiftName = giftName.trim();
+  if (trimmedGiftName) {
+    const byGiftName = findByTrimmedName(table, trimmedGiftName, nameTable);
+    if (byGiftName) return byGiftName;
+  }
+  const trimmedBoxName = boxName.trim();
+  if (trimmedBoxName) {
+    const byBoxName = findByTrimmedName(table, trimmedBoxName, nameTable);
+    if (byBoxName) return byBoxName;
+  }
+  return {id: '', votes: 0, aff: other.aff, icon: ''};
 }

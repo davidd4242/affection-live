@@ -1,7 +1,7 @@
 import type { Room, RoomEvents } from '../api.ts';
 import { defaultDeps } from './deps.ts';
 import type { BiliDeps, WsSocket } from './deps.ts';
-import { parseLiveEvent } from './event.ts';
+import { parseLiveEvents } from './event.ts';
 import {
   BiliError,
   fetchDanmuInfo,
@@ -28,6 +28,9 @@ type Session = {
   gen: number;
   roomId: number;
   title: string;
+  live?: boolean;
+  /** 每收到一次开播、下播消息加一，防止后台查到的旧结果盖掉它 */
+  liveSeq: number;
   hasLogin: boolean;
   uid: number;
   buvid: string;
@@ -54,15 +57,17 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
   let curState: RoomState = 'off';
   let curMsg = '';
   let curTitle = '';
+  let curLive: boolean | undefined = undefined;
 
   let pendingResolve: (() => void) | null = null;
 
-  function emitState(state: RoomState, message: string, title: string): void {
-    if (curState === state && curMsg === message && curTitle === title) return;
+  function emitState(state: RoomState, message: string, title: string, live?: boolean): void {
+    if (curState === state && curMsg === message && curTitle === title && curLive === live) return;
     curState = state;
     curMsg = message;
     curTitle = title;
-    events.state(state, message, title);
+    curLive = live;
+    events.state(state, message, title, live);
   }
 
   function clearWsTimers(): void {
@@ -173,6 +178,25 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
     }
   }
 
+  /** 开播、下播的变化；只更新状态，不影响连接 */
+  function setLive(session: Session, live: boolean): void {
+    if (session.live === live) return;
+    session.live = live;
+    emitState(curState, curMsg, session.title, live);
+  }
+
+  /** 断线期间可能错过开播、下播消息，重连后在后台再查一次；查不到就沿用原来的 */
+  async function refreshLive(session: Session): Promise<void> {
+    try {
+      const seq = session.liveSeq;
+      const info = await fetchRoomInfo(String(session.roomId), deps, session.abort.signal, session.reqCookie);
+      if (sessionGen !== session.gen || seq !== session.liveSeq || info.live === undefined) return;
+      setLive(session, info.live);
+    } catch {
+      // 忽略
+    }
+  }
+
   function scheduleReconnect(session: Session): void {
     if (sessionGen !== session.gen) return;
     clearReconnectTimer();
@@ -181,7 +205,7 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
     session.retryCount++;
     session.hostIndex++;
 
-    emitState('retry', MSG_RETRY, session.title);
+    emitState('retry', MSG_RETRY, session.title, session.live);
     // 首次连接阶段如果转入重连，立即结束 connect 的等待，让调用方不再挂起
     finishPendingConnect();
 
@@ -201,7 +225,7 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
       if (sessionGen !== session.gen) return;
       if (err instanceof BiliError && err.kind === 'login_expired') {
         stopSession();
-        emitState('error', MSG_LOGIN_EXPIRED, session.title);
+        emitState('error', MSG_LOGIN_EXPIRED, session.title, session.live);
         return;
       }
       scheduleReconnect(session);
@@ -289,8 +313,10 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
               deps.clock.clearTimeout(authTimer);
               authTimer = null;
             }
+            const again = session.retryCount > 0;
             session.retryCount = 0;
-            emitState('on', '', session.title);
+            emitState('on', '', session.title, session.live);
+            if (again) void refreshLive(session);
             scheduleHeartbeat();
             resetWatchdog();
             finishPendingConnect();
@@ -299,8 +325,14 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
         }
 
         if (pkt.kind === 'msg') {
-          const ev = parseLiveEvent(pkt.data);
-          if (ev) {
+          const cmd = typeof pkt.data.cmd === 'string' ? pkt.data.cmd.split(':')[0] : '';
+          if (cmd === 'LIVE' || cmd === 'PREPARING') {
+            session.liveSeq++;
+            setLive(session, cmd === 'LIVE');
+            continue;
+          }
+          for (const ev of parseLiveEvents(pkt.data, (cmd) => events.badGift?.(cmd))) {
+            if (!isCurrent()) return;
             events.event(ev);
           }
         }
@@ -329,6 +361,7 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
         gen: myGen,
         roomId: 0,
         title: '',
+        liveSeq: 0,
         hasLogin,
         uid: 0,
         buvid: '',
@@ -345,7 +378,8 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
         if (sessionGen !== myGen) return;
         session.roomId = roomInfo.roomId;
         session.title = roomInfo.title;
-        emitState('connecting', '', session.title);
+        session.live = roomInfo.live;
+        emitState('connecting', '', session.title, session.live);
 
         let buvid = hasLogin ? readCookieField(cleanCookie, 'buvid3') : '';
         if (!buvid) {
@@ -380,7 +414,7 @@ export function createRoomWithDeps(events: RoomEvents, deps: BiliDeps = defaultD
         if (sessionGen !== myGen) return;
         const msg = err instanceof BiliError ? err.message : MSG_NET_ERROR;
         stopSession();
-        emitState('error', msg, session.title);
+        emitState('error', msg, session.title, session.live);
         throw new Error(msg);
       }
     },

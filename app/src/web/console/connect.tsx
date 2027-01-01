@@ -24,8 +24,8 @@ export function ConnectPage() {
       <Row label="登录" hint={room.login ? '登录信息只加密存在这台电脑，不会导出' : '建议用小号，用手机 B 站扫码'}>{room.login ? <span className="set"><span className="who1"><i className="dot ok"/>{room.user}</span><Btn kind="ghost" icon={LogOut} onClick={() => act('room.logout', {}, '已退出登录')}>退出</Btn></span>
         : <Btn icon={QrCode} id="cn-login" disabled={busy} onClick={() => { setBusy(true); void act('room.login', {}).finally(() => setBusy(false)); }}>{busy ? '等你扫码' : '扫码登录'}</Btn>}</Row>
       <Row label="直播间号"><span className="set"><Text id="cn-room" label="直播间号" hint="只填数字" max={12} value={id} set={v => setId(v.replace(/\D/g, ''))} onEnter={go}/>{live ? <Btn icon={Unplug} id="cn-off" onClick={() => act('room.disconnect', {})}>断开</Btn> : <Btn kind="primary" icon={Plug} id="cn-on" disabled={!id} onClick={go}>连接</Btn>}</span></Row>
-      <Row label="状态"><span className="who1"><i className={'dot ' + dot}/>{room.message || word}{room.state === 'on' && room.title && <small>{room.title}</small>}</span></Row></div>
-    {!room.login && live && <p className="tipbar">没登录时可以投票，但名字会打码，礼物也收不到。扫码登录后会自动正常。</p>}
+      <Row label="状态"><span className="who1"><i className={'dot ' + dot}/>{room.message || (room.state === 'on' && room.live === false ? '已连上 · 没开播' : word)}{room.state === 'on' && room.title && <small>{room.title}</small>}</span></Row></div>
+    {!room.login && live && <p className="tipbar">没登录收不到礼物，大部分弹幕也会漏。请扫码登录，建议用小号。</p>}
 
     <h2>OBS</h2><div className="grp" id="g-obs">
       <Row label="画面地址"><span className="set addr"><code>{app.overlayUrl}</code><Btn kind="primary" icon={Copy} id="cn-copy" onClick={copy}>复制</Btn></span></Row>

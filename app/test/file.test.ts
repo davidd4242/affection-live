@@ -34,8 +34,8 @@ const makeRichProject = (): Project => {
       { id: 'g1', name: '小花', icon: 'https://example.com/flower.png', price: 10, votes: 5, aff: 2 },
       { id: 'g2', name: '星星', icon: 'https://example.com/star.png', price: 20, votes: 10, aff: 4 },
     ],
-    other: { votes: 1, aff: 0 },
-    pick: ['g1', 'g2'],
+    other: { aff: 0 },
+    pick: [['g1'], ['g2']],
   };
   p.look = {
     name: '测试角色',
@@ -324,7 +324,7 @@ test('readFile 数值夹紧、字符串截断、颜色/头像/图标校验、清
   assert.equal(gift?.table[1].icon, '');
   assert.equal(gift?.table[1].aff, -100);
   assert.equal(gift?.table[2].icon, '');
-  assert.deepStrictEqual(gift?.other, { votes: 100000, aff: -100 });
+  assert.deepStrictEqual(gift?.other, { aff: -100 });
 
   // 外观清洗
   const def = defLook();
@@ -734,18 +734,25 @@ test('validateVote 校验 mini 与 miniAfter，validateLook 校验 side，valida
     { id: 'g1', name: '花', icon: '', price: 10, votes: 5, aff: 0 },
     { id: 'g2', name: '星', icon: '', price: 20, votes: 10, aff: 0 },
   ];
-  // 合法两个不同礼物保留
-  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'g2'] }).pick, ['g1', 'g2']);
-  assert.deepStrictEqual(validateGift({ table, pick: ['', 'g2'] }).pick, ['', 'g2']);
-  // 不在 table 里（如已删除的礼物）清成空
-  assert.deepStrictEqual(validateGift({ table, pick: ['deleted', 'g2'] }).pick, ['', 'g2']);
-  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'deleted'] }).pick, ['g1', '']);
-  // 两个相同时第二个清成空
-  assert.deepStrictEqual(validateGift({ table, pick: ['g1', 'g1'] }).pick, ['g1', '']);
-  // 格式不对回退 ['', '']
-  for (const bad of [undefined, null, 'g1', ['g1'], ['g1', 'g2', 'g3'], [1, 'g2'], ['g1', null], {}]) {
-    assert.deepStrictEqual(validateGift({ table, pick: bad }).pick, ['', '']);
+  // 每边可以有多种，顺序保留
+  table.push({ id: 'g3', name: '月', icon: '', price: 30, votes: 15, aff: 0 });
+  const pickOf = (pick: unknown) => validateGift({ table, pick }).pick;
+  assert.deepStrictEqual(pickOf([['g3', 'g1'], ['g2']]), [['g3', 'g1'], ['g2']]);
+  // 旧版每边一个字符串，自动转过来；空的就是没有
+  assert.deepStrictEqual(pickOf(['g1', 'g2']), [['g1'], ['g2']]);
+  assert.deepStrictEqual(pickOf(['', 'g2']), [[], ['g2']]);
+  // 已删掉的、重复的清掉；两边都有时算 1 号
+  assert.deepStrictEqual(pickOf([['deleted', 'g1', 'g1'], ['g1', 'g2']]), [['g1'], ['g2']]);
+  assert.deepStrictEqual(pickOf(['g1', 'g1']), [['g1'], []]);
+  // 坏数据不报错，认得的部分留下
+  for (const bad of [undefined, null, 'g1', {}, [], [1, {}], [[null, 2], [{}]]]) {
+    assert.deepStrictEqual(pickOf(bad), [[], []]);
   }
+  assert.deepStrictEqual(pickOf([1, 'g2']), [[], ['g2']]);
+  // 旧版“其他礼物”的票数读到就忽略，礼物自己的票数和好感不变
+  const old = validateGift({ votes: true, aff: true, table, other: { votes: 3, aff: 2 }, pick: ['g1', ''] });
+  assert.deepStrictEqual(old.other, { aff: 2 });
+  assert.deepStrictEqual(old.table.map((x) => x.votes), [5, 10, 15]);
 });
 
 test('exportFile 与 readFile 往返保留 mini/miniAfter/pick/side，旧 v3 缺这些字段时补默认且保留其他设置', () => {
@@ -754,7 +761,7 @@ test('exportFile 与 readFile 往返保留 mini/miniAfter/pick/side，旧 v3 缺
   const parsed = JSON.parse(exp.text);
   assert.equal(parsed.vote.mini, 'after');
   assert.equal(parsed.vote.miniAfter, 12);
-  assert.deepStrictEqual(parsed.gift.pick, ['g1', 'g2']);
+  assert.deepStrictEqual(parsed.gift.pick, [['g1'], ['g2']]);
   assert.equal(parsed.look.side, 'left');
 
   const imp = readFile(exp.text);
@@ -784,4 +791,56 @@ test('exportFile 与 readFile 往返保留 mini/miniAfter/pick/side，旧 v3 缺
   assert.deepStrictEqual(impLegacy.data.vote, { ...legacyVote, mini: dv.mini, miniAfter: dv.miniAfter });
   assert.deepStrictEqual(impLegacy.data.gift, { ...legacyGift, pick: dg.pick });
   assert.deepStrictEqual(impLegacy.data.look, { ...legacyLook, side: dl.side });
+});
+
+test('礼物好感与进度好感支持三位小数：校验归整、导出再导入保留小数、旧整数文件不变、票数等仍为整数', () => {
+  const checkedGift = validateGift({
+    votes: true,
+    aff: true,
+    table: [
+      { id: 'g1', name: '微光', icon: '', price: 1, votes: 2.6, aff: 0.005 },
+      { id: 'g2', name: '倒扣', icon: '', price: 2, votes: 1, aff: -0.25 },
+      { id: 'g3', name: '截断', icon: '', price: 3, votes: 1, aff: 0.1236 },
+      { id: 'g4', name: '超上限', icon: '', price: 4, votes: 1, aff: 150.999 },
+      { id: 'g5', name: '超下限', icon: '', price: 5, votes: 1, aff: -150.5 },
+    ],
+    other: { votes: 1.4, aff: -0.0054 },
+    pick: ['', ''],
+  });
+  assert.equal(checkedGift.table[0].votes, 3);
+  assert.equal(checkedGift.table[0].aff, 0.005);
+  assert.equal(checkedGift.table[1].aff, -0.25);
+  assert.equal(checkedGift.table[2].aff, 0.124);
+  assert.equal(checkedGift.table[3].aff, 100);
+  assert.equal(checkedGift.table[4].aff, -100);
+  assert.equal(checkedGift.other.aff, -0.005);
+
+  // 进度好感保留三位并限制在 0..100
+  const p = makeRichProject();
+  assert.equal(validateProgress({ aff: 24.999, wait: [], done: [], asked2: [], path: [], over: '' }, p.story).aff, 24.999);
+  assert.equal(validateProgress({ aff: 24.9996, wait: [], done: [], asked2: [], path: [], over: '' }, p.story).aff, 25);
+  assert.equal(validateProgress({ aff: -1.5, wait: [], done: [], asked2: [], path: [], over: '' }, p.story).aff, 0);
+  assert.equal(validateProgress({ aff: 100.5, wait: [], done: [], asked2: [], path: [], over: '' }, p.story).aff, 100);
+
+  // 导出再导入保留三位小数
+  p.gift.table[0].aff = 0.005;
+  p.gift.table[1].aff = -0.25;
+  p.gift.other.aff = 1.5;
+  p.progress.aff = 24.999;
+  const exp = exportFile(p, 'project');
+  const imp = readFile(exp.text);
+  assert.equal(imp.data.gift?.table[0].aff, 0.005);
+  assert.equal(imp.data.gift?.table[1].aff, -0.25);
+  assert.equal(imp.data.gift?.other.aff, 1.5);
+  assert.equal(imp.data.progress?.aff, 24.999);
+
+  // 旧整数工程文件导入结果完全不变
+  const pInt = makeRichProject();
+  pInt.gift.table[0].aff = 2;
+  pInt.gift.other.aff = -1;
+  pInt.progress.aff = 42;
+  const impInt = readFile(exportFile(pInt, 'project').text);
+  assert.equal(impInt.data.gift?.table[0].aff, 2);
+  assert.equal(impInt.data.gift?.other.aff, -1);
+  assert.equal(impInt.data.progress?.aff, 42);
 });

@@ -437,9 +437,34 @@ test('旧存档缺少 barStyle/barColor/side/mini/miniAfter/pick 时正常打开
   assert.equal(loaded.title, '旧版存档工程');
   assert.equal(loaded.updated, 1_700_000_123_456);
   assert.deepStrictEqual(loaded.vote, { ...legacyVote, mini: dv.mini, miniAfter: dv.miniAfter });
-  assert.deepStrictEqual(loaded.gift, { ...legacyGift, pick: dg.pick });
+  assert.deepStrictEqual(loaded.gift, { ...legacyGift, other: { aff: 0 }, pick: dg.pick });
   assert.deepStrictEqual(loaded.progress, base.progress);
   assert.deepStrictEqual(loaded.story, base.story);
+});
+
+test('存档重开保留礼物好感与当前好感的三位小数', async (t) => {
+  const dir = await makeTempDir();
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const store1 = createDefaultStore(dir);
+  await store1.init();
+  const created = store1.create('小数存档测试');
+  created.gift.table = [
+    { id: 'g1', name: '人气票', icon: '', price: 1, votes: 1, aff: 0.005 },
+    { id: 'g2', name: '恶作剧', icon: '', price: 1, votes: 0, aff: -0.25 },
+  ];
+  created.gift.other = { aff: 1.5 };
+  created.progress.aff = 24.999;
+  store1.put(created);
+  await store1.flush();
+
+  const store2 = createDefaultStore(dir);
+  await store2.init();
+  const reopened = store2.get(created.id);
+  assert.equal(reopened.gift.table[0].aff, 0.005);
+  assert.equal(reopened.gift.table[1].aff, -0.25);
+  assert.equal(reopened.gift.other.aff, 1.5);
+  assert.equal(reopened.progress.aff, 24.999);
 });
 
 describe('写盘失败报错、5 秒自动重试、remove 取消重试与不阻塞退出', { concurrency: true }, () => {

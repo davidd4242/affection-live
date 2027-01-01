@@ -45,9 +45,9 @@ export type VoteSet = {
   miniAfter: number;
 };
 export type GiftRule = {id: string; name: string; icon: string; price: number; votes: number; aff: number};
-export type GiftSet = {votes: boolean; aff: boolean; table: GiftRule[]; other: {votes: number; aff: number};
-  /** 代表 1 号、2 号选项的礼物 id，必须在 table 里；空 = 没选。两个不能相同 */
-  pick: [string, string]};
+export type GiftSet = {votes: boolean; aff: boolean; table: GiftRule[]; other: {aff: number};
+  /** 算 1 号、2 号票的礼物 id，每边可以有多种，必须在 table 里；同一种不能两边都有。没列出来的只加好感 */
+  pick: [string[], string[]]};
 export type Look = {
   name: string;
   /** data:image/... 或空 */
@@ -106,8 +106,8 @@ export type VoteRun = {
   votes: Pair;
   /** 投过票的人数 */
   people: number;
-  /** 还没投票的人先送的礼物票，暂时算不进去 */
-  held: number;
+  /** 投票期间先攒着的礼物好感，投票结束后一次加上 */
+  later: number;
   /** 剩余毫秒，以 at 这一刻为准；running 为 true 时前端自己往下减 */
   left: number; total: number; running: boolean; at: number;
   /** 主播按了暂停，或弹幕断线自动暂停 */
@@ -140,12 +140,26 @@ export type Run = {
   over: string;
   canUndo: boolean;
 };
+export type LogWhy = 'votes_off' | 'aff_off' | 'no_vote';
 export type Log = {
   id: number; at: number; who: string; kind: 'chat' | 'gift' | 'sys'; text: string;
   side: Side; votes: number; aff: number;
-  /** repeat 重复没加票；held 先记着；off 开关关了或没在投票 */
-  tag: '' | 'repeat' | 'held' | 'off';
+  /** repeat 重复没加票；off 开关关了或没在投票；unset 没设置好感 */
+  tag: '' | 'repeat' | 'off' | 'unset';
   sim: boolean;
+  /** 这条礼物先攒着、投票结束后才加的好感 */
+  later?: number;
+  /** 处理完这一条之后 1 号和 2 号的票数（不在投票就没有） */
+  counts?: Pair;
+  /** 处理完之后的好感度 */
+  affNow?: number;
+  /** 礼物图标（表里有才带） */
+  icon?: string;
+  /** tag 为 off 时的具体原因；已有 tag 能表达的不重复写 */
+  why?: LogWhy;
+  /** 礼物原始编号与名字，用于“设置它” */
+  giftId?: string;
+  giftName?: string;
 };
 export type Fx = {type: 'gift'; side: 1 | 2; votes: number; text: string} | {type: 'aff'; delta: number};
 export type Links = {
@@ -155,6 +169,10 @@ export type Links = {
     /** 出错时给人看的一句简体中文 */
     message: string;
     login: boolean; user: string;
+    /** B 站 live_status === 1 时为 true，非 1 为 false，取不到或未连时省略 */
+    live?: boolean;
+    /** 本次主动连接以来从真实直播间收到的弹幕和礼物条数（没连过时省略） */
+    seen?: {chat: number; gift: number};
   };
   /** 正在打开 OBS 画面的个数（不算中控台里的预览） */
   obs: number;
@@ -164,12 +182,14 @@ export type AppSet = {theme: 'light' | 'dark' | 'system'; room: string; current:
 export type AppInfo = {set: AppSet; version: string; desktop: boolean; overlayUrl: string; /** 端口被占用等需要告诉用户的话 */ notice: string; /** 正在新手练习中 */ guiding: boolean};
 
 export type OverlayGift = {name: string; icon: string};
+/** 一边的礼物：最多列几种，more 是没列出来的还有几种 */
+export type OverlayGifts = {list: OverlayGift[]; more: number};
 /** 给 OBS 画面的全部内容；不含观众名字、直播间号、提醒 */
 export type OverlayState = {
   look: Look; aff: number; floor: number;
-  vote: (Omit<VoteRun, 'card' | 'people' | 'held' | 'why'> & {question: string; options: [string, string];
-    /** 代表两个选项的礼物；没选、礼物加票关了、或这种礼物算 0 票时为 null */
-    gifts: [OverlayGift | null, OverlayGift | null];
+  vote: (Omit<VoteRun, 'card' | 'people' | 'later' | 'why'> & {question: string; options: [string, string];
+    /** 两边各算哪些礼物；没标、礼物加票关了、或这种礼物算 0 票时不列 */
+    gifts: [OverlayGifts, OverlayGifts];
     /** 弹幕投票开着 */
     chat: boolean}) | null;
   /** 结局名字；没走到或关闭显示时为空 */
@@ -247,6 +267,9 @@ export type Commands = {
 
   /** 绿底备用窗口 */
   'window.green': [{on: boolean}, void];
+
+  /** 清空内存日志，不影响票数和进度 */
+  'log.clear': [{}, void];
 
   /** 新手练习：切到独立练习工程 */
   'guide.start': [{}, void];

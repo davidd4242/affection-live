@@ -13,6 +13,8 @@ export type GiftIn = {
   gift: string; giftName: string; count: number;
   /** 盲盒本身的礼物 id，没有就空 */
   box: string;
+  /** 盲盒本身的名字，没有就省略或为空 */
+  boxName?: string;
   sim: boolean;
 };
 export type LiveEvent = Chat | GiftIn;
@@ -27,8 +29,8 @@ export type EngineEvents = {
   progress(p: Progress): void;
 };
 export interface Engine {
-  /** 换工程：停掉当前投票，清空撤销记录和弹幕记录，run.on 变成 false */
-  load(project: Project): void;
+  /** 换工程：停掉当前投票，清空撤销记录，run.on 变成 false；keepLog 为 true 时保留现有日志 */
+  load(project: Project, options?: {keepLog?: boolean}): void;
   /** 同一个工程的内容改了（编辑、改设置）。不打断正在进行的投票，除非正在投的卡片被删了 */
   update(project: Project): void;
   feed(e: LiveEvent): void;
@@ -38,6 +40,16 @@ export interface Engine {
   affect(p: {add?: number; set?: number}): void;
   pop(card: string): void; goto(card: string): void; hide(): void;
   pause(on: boolean): void; small(on: boolean): void; extend(seconds: number): void; finish(): void; pick(side: 1 | 2): void;
+  /** 换剧情或关软件之前，把投票时攒着的礼物好感先加进当前剧情 */
+  settle(): void;
+  /** 记一条系统日志（连接/登录/解包失败等外部事件） */
+  logSys(text: string): void;
+  /** 只清日志，不影响票数和好感 */
+  clearLog(): void;
+  /** 导出当前内存日志副本（按时间正序），给新手练习保存/恢复用 */
+  exportLogs(): Log[];
+  /** 恢复内存日志并推送 reset */
+  restoreLogs(items: Log[]): void;
   /** 当前的完整状态，给刚连上的窗口用 */
   snapshot(): {run: Run; overlay: OverlayState; log: Log[]};
   dispose(): void;
@@ -65,7 +77,9 @@ export interface Store {
 // ───────── bili/ ─────────
 export type RoomEvents = {
   event(e: LiveEvent): void;
-  state(s: 'off' | 'connecting' | 'on' | 'retry' | 'error', message: string, title: string): void;
+  state(s: 'off' | 'connecting' | 'on' | 'retry' | 'error', message: string, title: string, live?: boolean): void;
+  /** 收到礼物消息但解不开时通知上层记日志（只传消息名，不传内容） */
+  badGift?(cmd: string): void;
 };
 export interface Room {
   connect(room: string, cookie: string): Promise<void>;

@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject} from 'react';
 import type {Card, Story, Wire} from '../../shared/types.ts';
+import {signedAff} from '../../shared/aff.ts';
 
 /** 两个时间线（编排用、直播用）共用的画布：尺寸、坐标、缩放平移。
     规则：卡片的左右位置就是好感值，对着顶上的标尺。 */
@@ -12,7 +13,7 @@ export const atValue = (v: number) => v * PX - CW / 2;
 export const valueAt = (x: number) => clampV((x + CW / 2) / PX);
 export const left = (c: Card) => c.when === 'now' ? c.x : atValue(c.value);
 export const mid = (a: P, b: P): P => ({x: (a.x + b.x) / 2, y: (a.y + b.y) / 2});
-export const signed = (n: number) => (n > 0 ? '+' : n < 0 ? '−' : '') + Math.abs(n);
+export const signed = (n: number) => signedAff(n);
 const bend = (a: P, b: P) => Math.max(46, Math.min(260, Math.abs(b.x - a.x) * .52 + Math.abs(b.y - a.y) * .04));
 export const curve = (a: P, b: P) => { const c = bend(a, b); return `M${a.x} ${a.y}C${a.x + c} ${a.y} ${b.x - c} ${b.y} ${b.x} ${b.y}`; };
 export const back = (a: P, b: P) => { const c = bend(a, b); return `M${b.x} ${b.y}C${b.x - c} ${b.y} ${a.x + c} ${a.y} ${a.x} ${a.y}`; };

@@ -17,6 +17,8 @@ files:
 extraResources:
   - from: licenses
     to: 开源许可
+  - from: ../LICENSE
+    to: 开源许可/好感度互动-LICENSE.txt
 
 electronLanguages:
   - zh_CN

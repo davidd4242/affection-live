@@ -28,6 +28,8 @@ export type RoomInfo = {
   title: string;
   parentAreaId: number;
   areaId: number;
+  /** 来自 B 站 live_status === 1；接口没返回有效数字时省略 */
+  live?: boolean;
 };
 
 export type SpiInfo = {
@@ -171,8 +173,12 @@ export async function fetchRoomInfo(
   const parentAreaId =
     typeof data.parent_area_id === 'number' && data.parent_area_id > 0 ? data.parent_area_id : 1;
   const areaId = typeof data.area_id === 'number' && data.area_id > 0 ? data.area_id : 21;
+  const live =
+    typeof data.live_status === 'number' && Number.isFinite(data.live_status)
+      ? data.live_status === 1
+      : undefined;
 
-  return { roomId, title, parentAreaId, areaId };
+  return { roomId, title, parentAreaId, areaId, ...(live !== undefined ? { live } : {}) };
 }
 
 export async function fetchSpi(
@@ -316,6 +322,7 @@ export async function getRoomGiftsWithDeps(
   }
 
   const seen = new Set<string>();
+  const seenNamePrice = new Set<string>();
   const gifts: RoomGift[] = [];
 
   for (const item of collectRawGifts(res.data)) {
@@ -333,19 +340,25 @@ export async function getRoomGiftsWithDeps(
     if (!id || !name || typeof rawPrice !== 'number' || !Number.isFinite(rawPrice) || rawPrice < 0) {
       continue;
     }
-    if (seen.has(id)) continue;
+    const price = rawPrice / 100;
+    const namePriceKey = `${name}\0${price}`;
+    if (seen.has(id) || seenNamePrice.has(namePriceKey)) continue;
     seen.add(id);
+    seenNamePrice.add(namePriceKey);
 
     gifts.push({
       id,
       name,
       icon: normalizeIcon(item.img_basic),
-      price: rawPrice / 100,
+      price,
     });
   }
 
   for (const g of GUARD_GIFTS) {
-    if (!seen.has(g.id)) {
+    const namePriceKey = `${g.name}\0${g.price}`;
+    if (!seen.has(g.id) && !seenNamePrice.has(namePriceKey)) {
+      seen.add(g.id);
+      seenNamePrice.add(namePriceKey);
       gifts.push({ ...g });
     }
   }

@@ -2,6 +2,10 @@ import {describe, it} from 'node:test';
 import assert from 'node:assert/strict';
 import type {Clock, EngineEvents} from '../src/core/api.ts';
 import {createEngine} from '../src/core/engine.ts';
+import {parseLiveEvents} from '../src/core/bili/event.ts';
+import {createSim} from '../src/core/sim.ts';
+import {lookupGiftRule} from '../src/core/tally.ts';
+import {matchGiftRule} from '../src/shared/aff.ts';
 import {defGift, defLook, defProgress, defVote, LIMITS, TIMING} from '../src/shared/defaults.ts';
 import type {Card, Fx, Log, OverlayState, Progress, Project, Run, Story} from '../src/shared/types.ts';
 
@@ -134,7 +138,17 @@ const chat = (uid: string, name: string, text: string, sim = false) => ({
   sim,
 });
 
-const gift = (uid: string, name: string, giftId: string, giftName: string, count: number, tid = '', box = '', sim = false) => ({
+const gift = (
+  uid: string,
+  name: string,
+  giftId: string,
+  giftName: string,
+  count: number,
+  tid = '',
+  box = '',
+  sim = false,
+  boxName?: string,
+) => ({
   kind: 'gift' as const,
   uid,
   name,
@@ -143,11 +157,32 @@ const gift = (uid: string, name: string, giftId: string, giftName: string, count
   giftName,
   count,
   box,
+  ...(boxName ? {boxName} : {}),
   sim,
 });
 
+/** 攒好感用的剧情：a 手动弹，b 涨到 16 才弹 */
+const laterProject = (): Project => makeProject(
+  {start: 10, cards: [makeAsk('a', 'rise', 90), makeAsk('b', 'rise', 16)], wires: []},
+  {
+    vote: {...defVote(), seconds: 10, grace: 4, tie: 0},
+    gift: {
+      votes: true,
+      aff: true,
+      table: [
+        {id: 'p1', name: '红花', icon: '', price: 1, votes: 5, aff: 3},
+        {id: 'p2', name: '蓝星', icon: '', price: 1, votes: 5, aff: 3},
+        {id: 'norm', name: '糖果', icon: '', price: 1, votes: 4, aff: 0.1},
+        {id: 'neg', name: '倒扣', icon: '', price: 1, votes: 0, aff: -0.05},
+      ],
+      other: {aff: 0.125},
+      pick: [['p1'], ['p2']],
+    },
+  },
+);
+
 describe('剧情和投票引擎', () => {
-  it('1. 计票例子表逐行核对，以及全角、repeat、held、once 切换、danmaku 开关', () => {
+  it('1. 计票例子表逐行核对，以及全角、repeat、礼物票不跟着改投走、once 切换、danmaku 开关', () => {
     const project = makeProject(
       {start: 10, cards: [makeAsk('a', 'rise', 20)], wires: []},
       {
@@ -158,8 +193,8 @@ describe('剧情和投票引擎', () => {
             {id: 'g10', name: '小花', icon: '', price: 10, votes: 10, aff: 0},
             {id: 'g100', name: '大花', icon: '', price: 100, votes: 100, aff: 0},
           ],
-          other: {votes: 0, aff: 0},
-          pick: ['', ''],
+          other: {aff: 0},
+          pick: [['g10'], ['g100']],
         },
       },
     );
@@ -201,37 +236,34 @@ describe('剧情和投票引擎', () => {
     assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 1]);
     assert.equal(fxs.length, 2);
 
-    // 6. 丙 先送 +100 的礼物 -> [21, 1], held=100, 日志 held, 此时不发 fx: gift
+    // 6. 丙没发过弹幕，送算 2 号的礼物 -> 马上 [21, 101]
     engine.feed(gift('u3', '丙', 'g100', '大花', 1));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 1]);
-    assert.equal(engine.snapshot().run.vote?.held, 100);
-    assert.equal(engine.snapshot().log[0].tag, 'held');
-    assert.equal(fxs.length, 2);
-
-    // 7. 丙 发 2 -> [21, 102], held=0, 释放时发 fx: gift
-    engine.feed(chat('u3', '丙', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 102]);
-    assert.equal(engine.snapshot().run.vote?.held, 0);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 101]);
     assert.equal(engine.snapshot().run.vote?.people, 3);
     assert.equal(fxs.length, 3);
     assert.deepEqual(fxs[2].fx, {type: 'gift', side: 2, votes: 100, text: '大花 ×1'});
 
-    // 8. 甲 改发 2 -> [0, 123]
+    // 7. 丙 再发 2 -> [21, 102]，人数不重复算
+    engine.feed(chat('u3', '丙', '2'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 102]);
+    assert.equal(engine.snapshot().run.vote?.people, 3);
+
+    // 8. 甲 改发 2 -> 只搬弹幕那 1 票，[20, 103]
     engine.feed(chat('u1', '甲', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 123]);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 103]);
     assert.equal(engine.snapshot().run.vote?.people, 3);
 
     // 切换 once=false 在当前投票不生效，下一次投票生效
     engine.update({...project, vote: {...project.vote, once: false}});
     engine.feed(chat('u1', '甲', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 123]);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 103]);
 
     // danmaku 关掉时弹幕不计票
     engine.update({...project, vote: {...project.vote, once: false, danmaku: false}});
     engine.feed(chat('u5', '戊', '1'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 123]);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 103]);
 
-    // 重新开启弹幕并发起下一次投票，验证 once=false 时多次发言都计票且礼物随改投转移
+    // 重新开启弹幕并发起下一次投票，验证 once=false 时多次发言都计票
     engine.update({...project, vote: {...project.vote, once: false, danmaku: true}});
     engine.pop('a');
     tick(TIMING.ask);
@@ -239,16 +271,14 @@ describe('剧情和投票引擎', () => {
     engine.feed(chat('u1', '甲', '1'));
     engine.feed(gift('u1', '甲', 'g10', '小花', 1));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [12, 0]);
-    // 改发 2：历史两条 1 保留，新发一条 2 加 1，礼物 10 票切到 2
+    // 改发 2：之前两条 1 保留，新发一条 2 加 1，礼物票不动
     engine.feed(chat('u1', '甲', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [2, 11]);
-    // 有人送礼未投票，投票结束后作废
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [12, 1]);
     engine.feed(gift('u9', '游客', 'g100', '大花', 1));
-    assert.equal(engine.snapshot().run.vote?.held, 100);
     engine.finish();
     assert.equal(engine.snapshot().run.vote?.phase, 'result');
     assert.equal(engine.snapshot().run.vote?.winner, 2);
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [2, 11]);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [12, 101]);
   });
 
   it('2. 完整时间线：ask → vote → count → result → 收起 → 1.2 秒后弹下一张', () => {
@@ -262,7 +292,7 @@ describe('剧情和投票引擎', () => {
     };
     const project = makeProject(story, {
       vote: {...defVote(), seconds: 60, grace: 5},
-      gift: {...defGift(), votes: true, table: [{id: 'g10', name: '花', icon: '', price: 10, votes: 10, aff: 0}]},
+      gift: {...defGift(), votes: true, table: [{id: 'g10', name: '花', icon: '', price: 10, votes: 10, aff: 0.5}]},
     });
     const {engine, tick, fxs} = setup(project);
 
@@ -275,13 +305,13 @@ describe('剧情和投票引擎', () => {
     assert.equal(v.total, 12000);
     assert.equal(v.running, false);
 
-    // ask 阶段弹幕和礼物票都不计
+    // ask 阶段弹幕不计；没标哪边的礼物不算票，好感先攒着
     engine.feed(chat('u1', '甲', '1'));
-    engine.feed(gift('u1', '甲', 'g10', '花', 1));
+    engine.feed(gift('u9', '路人', 'g10', '花', 1));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 0]);
-    assert.equal(engine.snapshot().run.vote?.held, 0);
+    assert.equal(engine.snapshot().run.vote?.later, 0.5);
 
-    // 1 秒后进入 vote
+    // 1 秒后进入 vote，攒着的好感保留
     tick(TIMING.ask - 1);
     assert.equal(engine.snapshot().run.vote?.phase, 'ask');
     tick(1);
@@ -289,6 +319,7 @@ describe('剧情和投票引擎', () => {
     assert.equal(v.phase, 'vote');
     assert.equal(v.running, true);
     assert.equal(v.left, 12000);
+    assert.equal(v.later, 0.5);
 
     // vote 期间投票
     tick(3000);
@@ -321,8 +352,8 @@ describe('剧情和投票引擎', () => {
     tick(TIMING.resultAff - 1);
     assert.equal(engine.snapshot().run.aff, 20);
     tick(1);
-    assert.equal(engine.snapshot().run.aff, 30);
-    assert.deepEqual(fxs.filter(x => x.fx.type === 'aff').map(x => x.fx), [{type: 'aff', delta: 10}]);
+    assert.equal(engine.snapshot().run.aff, 30.5);
+    assert.deepEqual(fxs.filter(x => x.fx.type === 'aff').map(x => x.fx), [{type: 'aff', delta: 10.5}]);
 
     // 3.2 秒后收起，此时下一张还没弹
     tick(TIMING.result - TIMING.resultAff - 1);
@@ -849,8 +880,8 @@ describe('剧情和投票引擎', () => {
             {id: 'g1', name: '直接礼物', icon: '', price: 10, votes: 5, aff: 2},
             {id: 'box1', name: '盲盒', icon: '', price: 20, votes: 8, aff: 3},
           ],
-          other: {votes: 1, aff: 1},
-          pick: ['', ''],
+          other: {aff: 1},
+          pick: [['g1', 'box1'], []],
         },
       },
     );
@@ -873,30 +904,33 @@ describe('剧情和投票引擎', () => {
     engine.feed(gift('u1', '甲', 'g1', '直接礼物', 2, ''));
     assert.equal(engine.snapshot().run.aff, 18); // +4 +4
 
-    // 盲盒查找：先找 gift，找不到再找 box，再找不到用 other
+    // 盲盒查找：先找 gift，找不到再找 box，再找不到用 other；算票的礼物投票期间只加票
     engine.pop('a');
     tick(TIMING.ask);
     engine.feed(chat('u1', '甲', '1'));
     engine.feed(gift('u1', '甲', 'item-in-box', '开出物品', 2, 't2', 'box1'));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [17, 0]); // 1 + 2*8
-    assert.equal(engine.snapshot().run.aff, 24); // 18 + 2*3
+    assert.equal(engine.snapshot().run.aff, 18); // 投票期间不加好感
 
-    // 找不到 gift 和 box -> 用 other
+    // 找不到 gift 和 box -> 用 other：不算票，好感攒到投票后
     engine.feed(gift('u1', '甲', 'unknown', '未知礼物', 3, 't3', 'box-none'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 0]); // 17 + 3*1
-    assert.equal(engine.snapshot().run.aff, 27); // 24 + 3*1
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [17, 0]);
+    assert.equal(engine.snapshot().run.aff, 18);
+    assert.equal(engine.snapshot().run.vote?.later, 3);
+    assert.equal(engine.snapshot().log[0].later, 3);
 
-    // 关闭 gift.votes，只留 gift.aff
+    // 关闭 gift.votes：标了边的礼物也按只加好感处理，先攒着
     engine.update({...project, gift: {...project.gift, votes: false, aff: true}});
     engine.feed(gift('u1', '甲', 'g1', '直接礼物', 1, 't4'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 0]);
-    assert.equal(engine.snapshot().run.aff, 29);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [17, 0]);
+    assert.equal(engine.snapshot().run.aff, 18);
+    assert.equal(engine.snapshot().run.vote?.later, 5);
 
     // 关闭 gift.aff，只留 gift.votes
     engine.update({...project, gift: {...project.gift, votes: true, aff: false}});
     engine.feed(gift('u1', '甲', 'g1', '直接礼物', 1, 't5'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [25, 0]);
-    assert.equal(engine.snapshot().run.aff, 29);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [22, 0]);
+    assert.equal(engine.snapshot().run.aff, 18);
 
     // 两个都关：仍记日志，tag='off'
     engine.update({...project, gift: {...project.gift, votes: false, aff: false}});
@@ -1127,8 +1161,8 @@ describe('剧情和投票引擎', () => {
         votes: false,
         aff: true,
         table: [{id: 'g1', name: '糖', icon: '', price: 1, votes: 0, aff: 1}],
-        other: {votes: 0, aff: 0},
-        pick: ['', ''],
+        other: {aff: 0},
+        pick: [[], []],
       },
     });
     const {engine, tick, pendingCount, runs} = setup(project);
@@ -1150,8 +1184,8 @@ describe('剧情和投票引擎', () => {
         votes: false,
         aff: true,
         table: [{id: 'g1', name: '糖', icon: '', price: 1, votes: 0, aff: 1}],
-        other: {votes: 0, aff: 0},
-        pick: ['', ''],
+        other: {aff: 0},
+        pick: [[], []],
       },
     }));
     sTid.engine.start();
@@ -1467,7 +1501,7 @@ describe('剧情和投票引擎', () => {
     assert.equal(s2.engine.snapshot().run.vote?.card, 'branch');
   });
 
-  it('20. 代表礼物（GiftSet.pick）：直接加边、不随弹幕搬家、两边都送、人数去重、盲盒顺序、普通礼物与开关规则', () => {
+  it('20. 每边可以有多种算票的礼物：马上加边、不随弹幕搬家、人数去重、盲盒顺序、各阶段与开关', () => {
     const project = makeProject(
       {start: 10, cards: [makeAsk('a', 'rise', 90)], wires: []},
       {
@@ -1481,142 +1515,81 @@ describe('剧情和投票引擎', () => {
             {id: 'norm', name: '糖果', icon: '', price: 5, votes: 5, aff: 1},
             {id: 'zero', name: '空气', icon: '', price: 1, votes: 0, aff: 1},
           ],
-          other: {votes: 1, aff: 0},
-          pick: ['p1', 'p2'],
+          other: {aff: 0},
+          pick: [['p1', 'norm'], ['p2', 'zero']],
         },
       },
     );
     const {engine, tick, fxs} = setup(project);
     engine.start();
 
-    // 没在投票时送代表礼物不加票（好感照常加），日志 side=0
+    // 没在投票：算票的礼物照常加好感，不加票
     engine.feed(gift('u0', '路人', 'p1', '红花', 1, 't0'));
     assert.equal(engine.snapshot().run.aff, 12);
     assert.equal(engine.snapshot().log[0].side, 0);
     assert.equal(engine.snapshot().log[0].votes, 0);
     assert.equal(fxs.filter(f => f.fx.type === 'gift').length, 0);
 
-    // 弹卡片：ask 阶段也不收票
+    // ask 阶段就开始算票
     engine.pop('a');
     engine.feed(gift('u0', '路人', 'p1', '红花', 1, 't-ask'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 0]);
-    assert.equal(engine.snapshot().run.vote?.people, 0);
-    assert.equal(engine.snapshot().log[0].side, 0);
-
-    // 进入 vote 阶段
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 0]);
+    assert.equal(engine.snapshot().run.aff, 12);
     tick(TIMING.ask);
 
-    // 1. 甲没发弹幕，直接送 2 个 p1 -> 1 号 +20，people=1，日志 side=1 tag=''，发 gift fx，好感照加
-    const affBefore = engine.snapshot().run.aff;
-    engine.feed(gift('u1', '甲', 'p1', '红花', 2, 't1'));
+    // 1 号的第二种礼物也马上加到 1 号，没发过弹幕也算
+    engine.feed(gift('u1', '甲', 'norm', '糖果', 2, 't1'));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 0]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
-    assert.equal(engine.snapshot().run.vote?.held, 0);
-    assert.equal(engine.snapshot().run.aff, affBefore + 4);
+    assert.equal(engine.snapshot().run.vote?.people, 2);
     assert.equal(engine.snapshot().log[0].side, 1);
+    assert.equal(engine.snapshot().log[0].votes, 10);
     assert.equal(engine.snapshot().log[0].tag, '');
-    assert.equal(engine.snapshot().log[0].votes, 20);
-    const lastFx = fxs.filter(f => f.fx.type === 'gift').at(-1)?.fx;
-    assert.deepEqual(lastFx, {type: 'gift', side: 1, votes: 20, text: '红花 ×2'});
+    assert.equal(engine.snapshot().log[0].later, undefined);
+    assert.deepEqual(fxs.filter(f => f.fx.type === 'gift').at(-1)?.fx, {type: 'gift', side: 1, votes: 10, text: '糖果 ×2'});
 
-    // 2. 甲两边都送：再送 1 个 p2 -> 2 号 +20，people 仍为 1
+    // 同一个人两边都送、发弹幕、改投：礼物票都不搬家，人数只算一次
     engine.feed(gift('u1', '甲', 'p2', '蓝星', 1, 't2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 20]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
-    assert.equal(engine.snapshot().log[0].side, 2);
-    assert.equal(engine.snapshot().log[0].tag, '');
-
-    // 3. 甲再发弹幕 '2' -> 不算重复，2 号 +1，people 仍为 1（又发弹幕又送代表礼物只算 1 人）
     engine.feed(chat('u1', '甲', '2'));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 21]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
-    assert.equal(engine.snapshot().log[0].tag, '');
-
-    // 甲再发 '2'（once=true）-> 重复
-    engine.feed(chat('u1', '甲', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [20, 21]);
-    assert.equal(engine.snapshot().log[0].tag, 'repeat');
-
-    // 甲改发弹幕 '1' -> 只有甲自己的 1 张弹幕票移去 1 号，代表礼物 20 / 20 不搬家
     engine.feed(chat('u1', '甲', '1'));
     assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 20]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
-
-    // 4. 乙先发弹幕 '1'，送普通礼物 norm(+5)，送代表礼物 p2(+20)，再改投 '2'
-    engine.feed(chat('u2', '乙', '1'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [22, 20]);
-    assert.equal(engine.snapshot().run.vote?.people, 2);
-    engine.feed(gift('u2', '乙', 'norm', '糖果', 1, 't3'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [27, 20]);
-    engine.feed(gift('u2', '乙', 'p2', '蓝星', 1, 't4'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [27, 40]);
-    assert.equal(engine.snapshot().run.vote?.people, 2);
-    // 乙改投 2：乙的弹幕 1 票 + 普通礼物 5 票搬到 2 号，代表礼物票不变
-    engine.feed(chat('u2', '乙', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 46]);
     assert.equal(engine.snapshot().run.vote?.people, 2);
 
-    // 5. 丙先送普通礼物（held），再送代表礼物 p1（不释放 held），再发弹幕 '2'（释放 held 到 2 号）
-    engine.feed(gift('u3', '丙', 'norm', '糖果', 1, 't5'));
-    assert.equal(engine.snapshot().run.vote?.held, 5);
-    assert.equal(engine.snapshot().run.vote?.people, 2);
-    assert.equal(engine.snapshot().log[0].tag, 'held');
-    engine.feed(gift('u3', '丙', 'p1', '红花', 1, 't6'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [31, 46]);
-    assert.equal(engine.snapshot().run.vote?.held, 5);
-    assert.equal(engine.snapshot().run.vote?.people, 3);
-    engine.feed(chat('u3', '丙', '2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [31, 52]); // +1 弹幕 +5 held
-    assert.equal(engine.snapshot().run.vote?.held, 0);
-    assert.equal(engine.snapshot().run.vote?.people, 3);
+    // 标了边但算 0 票的礼物按只加好感处理
+    engine.feed(gift('u2', '乙', 'zero', '空气', 1, 't3'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 20]);
+    assert.equal(engine.snapshot().run.vote?.later, 1);
 
-    // 6. 盲盒顺序：先找 gift 再找 box
-    // gift 不在表里、box 为 p2 -> 命中 p2 规则，直接给 2 号加 20
+    // 盲盒：先找 gift 再找 box
     engine.feed(gift('u4', '丁', 'mystery-item', '盲盒开出', 1, 't7', 'p2'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [31, 72]);
-    assert.equal(engine.snapshot().run.vote?.people, 4);
-    assert.equal(engine.snapshot().log[0].side, 2);
-    // gift 在表里（norm）而 box 为 p1 -> 命中 norm，走普通礼物（未发弹幕进 held，不加 people）
-    engine.feed(gift('u5', '戊', 'norm', '糖果', 1, 't8', 'p1'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [31, 72]);
-    assert.equal(engine.snapshot().run.vote?.held, 5);
-    assert.equal(engine.snapshot().run.vote?.people, 4);
-    assert.equal(engine.snapshot().log[0].tag, 'held');
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [21, 40]);
+    engine.feed(gift('u5', '戊', 'norm', '糖果', 1, 't8', 'p2'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [26, 40]);
 
-    // 7. count 与 choose 阶段照常收代表礼物
+    // 同一个 tid 只算一次
+    engine.feed(gift('u5', '戊', 'norm', '糖果', 1, 't8', 'p2'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [26, 40]);
+
+    // count 与 choose 阶段照常收
     tick(10_000);
     assert.equal(engine.snapshot().run.vote?.phase, 'count');
     engine.feed(gift('u6', '己', 'p1', '红花', 1, 't9'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [41, 72]);
-    assert.equal(engine.snapshot().run.vote?.people, 5);
-
-    // 关闭 gift.votes：不加票、不加 people，日志 side=0
-    engine.update({...project, gift: {...project.gift, votes: false}});
-    const affBeforeOff = engine.snapshot().run.aff;
-    engine.feed(gift('u7', '庚', 'p1', '红花', 1, 't10'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [41, 72]);
-    assert.equal(engine.snapshot().run.vote?.people, 5);
-    assert.equal(engine.snapshot().log[0].side, 0);
-    assert.equal(engine.snapshot().log[0].votes, 0);
-    assert.equal(engine.snapshot().run.aff, affBeforeOff + 2);
-
-    // choose 阶段也能收代表礼物（开回 gift.votes，重弹并进入 choose）
-    engine.update({...project, gift: {...project.gift, votes: true, aff: false}});
-    engine.pop('a');
-    tick(TIMING.ask + 14_000);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [36, 40]);
+    engine.feed(gift('u6', '己', 'norm', '糖果', 1, 't10'));
+    for (const n of [1, 2, 3]) engine.feed(chat(`c${n}`, '观众', '2'));
+    engine.feed(chat('c4', '观众', '1'));
+    engine.feed(chat('c5', '观众', '1'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [43, 43]);
+    tick(4000);
     assert.equal(engine.snapshot().run.vote?.phase, 'choose');
     engine.feed(gift('u8', '辛', 'p2', '蓝星', 1, 't11'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 20]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [43, 63]);
 
-    // result 阶段不再收票，且 aff=false 时 tag='off'
+    // result 不再收票，按没投票处理：直接加好感
     engine.pick(2);
-    assert.equal(engine.snapshot().run.vote?.phase, 'result');
     engine.feed(gift('u9', '壬', 'p1', '红花', 1, 't12'));
-    assert.deepEqual(engine.snapshot().run.vote?.votes, [0, 20]);
-    assert.equal(engine.snapshot().run.vote?.people, 1);
-    assert.equal(engine.snapshot().log[0].side, 0);
-    assert.equal(engine.snapshot().log[0].tag, 'off');
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [43, 63]);
+    assert.equal(engine.snapshot().run.aff, 14);
   });
 
   it('21. 缩到旁边：三种 mini、手动 small 取消自动计时、暂停不影响、阶段与 overlay.small、平票加时与清理计时', () => {
@@ -1796,8 +1769,8 @@ describe('剧情和投票引擎', () => {
             {id: 'g2', name: '小星星', icon: 'https://example.com/2.png', price: 20, votes: 10, aff: 0},
             {id: 'g0', name: '零票礼', icon: 'https://example.com/0.png', price: 1, votes: 0, aff: 2},
           ],
-          other: {votes: 0, aff: 0},
-          pick: ['g1', 'g2'],
+          other: {aff: 0},
+          pick: [['g1'], ['g2']],
         },
       },
     );
@@ -1805,12 +1778,13 @@ describe('剧情和投票引擎', () => {
     engine.pop('a');
     tick(TIMING.ask);
 
-    // 正常两个代表礼物 + 弹幕投票开启
+    // 每边一种礼物 + 弹幕投票开启
     let ov = engine.snapshot().overlay.vote!;
     assert.deepEqual(ov.gifts, [
-      {name: '小红花', icon: 'https://example.com/1.png'},
-      {name: '小星星', icon: 'https://example.com/2.png'},
+      {list: [{name: '小红花', icon: 'https://example.com/1.png'}], more: 0},
+      {list: [{name: '小星星', icon: 'https://example.com/2.png'}], more: 0},
     ]);
+    assert.equal('later' in ov, false);
     assert.equal(ov.chat, true);
 
     // 投完票和礼物后，画面里不含观众名和提醒
@@ -1821,23 +1795,680 @@ describe('剧情和投票引擎', () => {
     assert.equal(ovJson.includes('另一个观众'), false);
     assert.equal(ovJson.includes('主播提醒'), false);
 
+    const none = {list: [], more: 0};
     // 没选一边 / id 不在 table 里
-    engine.update({...project, gift: {...project.gift, pick: ['', 'missing']}});
-    assert.deepEqual(engine.snapshot().overlay.vote?.gifts, [null, null]);
+    engine.update({...project, gift: {...project.gift, pick: [[], ['missing']]}});
+    assert.deepEqual(engine.snapshot().overlay.vote?.gifts, [none, none]);
 
-    // 规则 votes 为 0 时该边为 null
-    engine.update({...project, gift: {...project.gift, pick: ['g0', 'g2']}});
+    // 算 0 票的礼物不列
+    engine.update({...project, gift: {...project.gift, pick: [['g0'], ['g2']]}});
     assert.deepEqual(engine.snapshot().overlay.vote?.gifts, [
-      null,
-      {name: '小星星', icon: 'https://example.com/2.png'},
+      none,
+      {list: [{name: '小星星', icon: 'https://example.com/2.png'}], more: 0},
     ]);
 
-    // gift.votes 关了时两边都是 null
-    engine.update({...project, gift: {...project.gift, votes: false, pick: ['g1', 'g2']}});
-    assert.deepEqual(engine.snapshot().overlay.vote?.gifts, [null, null]);
+    // 一边超过 4 种：列 4 种，其余只给数量，按标记的先后排
+    const many = Array.from({length: 6}, (_, k) => ({id: `m${k}`, name: `礼物${k}`, icon: '', price: 1, votes: 1, aff: 0}));
+    engine.update({...project, gift: {...project.gift, table: many, pick: [many.map(x => x.id).reverse(), []]}});
+    const first = engine.snapshot().overlay.vote!.gifts[0];
+    assert.deepEqual(first.list.map(x => x.name), ['礼物5', '礼物4', '礼物3', '礼物2']);
+    assert.equal(first.more, 2);
+
+    // gift.votes 关了时两边都不列
+    engine.update({...project, gift: {...project.gift, votes: false, pick: [['g1'], ['g2']]}});
+    assert.deepEqual(engine.snapshot().overlay.vote?.gifts, [none, none]);
 
     // vote.danmaku 关了时 chat=false
     engine.update({...project, vote: {...project.vote, danmaku: false}});
     assert.equal(engine.snapshot().overlay.vote?.chat, false);
+  });
+
+  it('23. 新旧礼物消息同一 tid 去重：先收 SEND_GIFT_V2 再收旧 SEND_GIFT 只算一次，同消息多礼物同 tid 全部保留', () => {
+    const project = makeProject(
+      {start: 10, cards: [makeAsk('a', 'rise', 90)], wires: []},
+      {
+        gift: {
+          votes: true,
+          aff: true,
+          table: [
+            {id: '34102', name: '人气票', icon: '', price: 1, votes: 5, aff: 2},
+            {id: '31164', name: '粉丝团灯牌', icon: '', price: 1, votes: 8, aff: 3},
+          ],
+          other: {aff: 0},
+          pick: [['34102'], ['31164']],
+        },
+      },
+    );
+    const {engine, tick} = setup(project);
+    engine.start();
+    engine.pop('a');
+    tick(TIMING.ask);
+
+    // 构造一个包含两个同 tid 礼物的 SEND_GIFT_V2 protobuf（手工编码）
+    const encVarint = (v: bigint): Buffer => {
+      const out: number[] = [];
+      let n = v;
+      do {
+        let b = Number(n & 0x7fn);
+        n >>= 7n;
+        if (n > 0n) b |= 0x80;
+        out.push(b);
+      } while (n > 0n);
+      return Buffer.from(out);
+    };
+    const fVar = (f: number, v: number | bigint) => Buffer.concat([encVarint(BigInt(f << 3)), encVarint(BigInt(v))]);
+    const fBuf = (f: number, b: Buffer) => Buffer.concat([encVarint(BigInt((f << 3) | 2)), encVarint(BigInt(b.length)), b]);
+    const fStr = (f: number, s: string) => fBuf(f, Buffer.from(s, 'utf8'));
+    const mkItem = (id: number, name: string, num: number, tid: string) =>
+      Buffer.concat([fVar(1, id), fStr(2, name), fVar(3, num), fStr(8, 'gold'), fStr(9, tid)]);
+
+    const pb = Buffer.concat([
+      fVar(1, 501),
+      fStr(2, '观众甲'),
+      fBuf(10, mkItem(34102, '人气票', 1, 'shared-tid')),
+      fBuf(10, mkItem(31164, '粉丝团灯牌', 1, 'shared-tid')),
+      fVar(11, 1),
+    ]);
+
+    const v2Events = parseLiveEvents({cmd: 'SEND_GIFT_V2', data: {pb: pb.toString('base64')}});
+    const legacyEvents = parseLiveEvents({
+      cmd: 'SEND_GIFT',
+      data: {giftId: 34102, giftName: '人气票', num: 1, uid: 501, uname: '观众甲', tid: 'shared-tid'},
+    });
+    assert.equal(v2Events.length, 2);
+    assert.equal(legacyEvents.length, 1);
+
+    for (const ev of v2Events) engine.feed(ev);
+    for (const ev of legacyEvents) engine.feed(ev);
+
+    // 两个 V2 礼物都算入（1 号 +5，2 号 +8），旧消息的同 tid 被去重不重复加票
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [5, 8]);
+    assert.equal(engine.snapshot().log.filter(l => l.kind === 'gift').length, 2);
+
+    // 反过来：先收旧 SEND_GIFT，再收同 tid 单礼物 SEND_GIFT_V2 也只算一次
+    const pb2 = Buffer.concat([
+      fVar(1, 502),
+      fStr(2, '观众乙'),
+      fBuf(10, mkItem(34102, '人气票', 1, 'shared-tid-2')),
+      fVar(11, 1),
+    ]);
+    for (const ev of parseLiveEvents({
+      cmd: 'SEND_GIFT',
+      data: {giftId: 34102, giftName: '人气票', num: 1, uid: 502, uname: '观众乙', tid: 'shared-tid-2'},
+    })) {
+      engine.feed(ev);
+    }
+    for (const ev of parseLiveEvents({cmd: 'SEND_GIFT_V2', data: {pb: pb2.toString('base64')}})) {
+      engine.feed(ev);
+    }
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 8]);
+  });
+
+  it('24. 同名礼物匹配优先级、同名取表里第一条、同名不同编号跟着表里那条算票与未设置标 unset', () => {
+    // 1. 直接测 lookupGiftRule 五级顺序：礼物编号 > 盲盒编号 > 礼物名（去首尾空格） > 盲盒名 > 其他礼物
+    const rules = [
+      {id: 'id-gift', name: '重名礼物', icon: '', price: 1, votes: 11, aff: 1},
+      {id: 'id-dup', name: ' 重名礼物 ', icon: '', price: 1, votes: 22, aff: 2},
+      {id: 'id-box', name: '心动盲盒', icon: '', price: 10, votes: 33, aff: 3},
+      {id: 'id-box2', name: '星空盲盒', icon: '', price: 20, votes: 44, aff: 4},
+    ];
+    const table = new Map(rules.map(r => [r.id, r]));
+    const other = {aff: 0.5};
+
+    // 礼物编号最优先（即使盲盒编号、名字都能命中）
+    assert.equal(lookupGiftRule(table, other, 'id-gift', 'id-box', '星空盲盒', '心动盲盒').id, 'id-gift');
+    // 盲盒编号其次（高于礼物名）
+    assert.equal(lookupGiftRule(table, other, 'other-id', 'id-box', '重名礼物', '星空盲盒').id, 'id-box');
+    // 礼物名去首尾空格完全一致，同名多条取表里第一条
+    assert.equal(lookupGiftRule(table, other, 'other-id', 'other-box', '  重名礼物  ', '星空盲盒').id, 'id-gift');
+    // 礼物名未命中时按盲盒名去首尾空格匹配
+    assert.equal(lookupGiftRule(table, other, 'other-id', 'other-box', '未登记开出物', ' 星空盲盒 ').id, 'id-box2');
+    // 都不命中用 other
+    assert.deepEqual(lookupGiftRule(table, other, 'x', 'y', '无', '无盒'), {id: '', votes: 0, aff: 0.5, icon: ''});
+
+    // 2. 引擎中：34102“人气票”算 1 号，观众送了不同编号 33988 同名“人气票” -> 也给 1 号加票
+    const project = makeProject(
+      {start: 10, cards: [makeAsk('a', 'rise', 90)], wires: []},
+      {
+        gift: {
+          votes: true,
+          aff: true,
+          table: [
+            {id: '34102', name: '人气票', icon: '', price: 1, votes: 5, aff: 1},
+            {id: '31164', name: '粉丝团灯牌', icon: '', price: 1, votes: 10, aff: 2},
+          ],
+          other: {aff: 0},
+          pick: [['34102'], ['31164']],
+        },
+      },
+    );
+    const {engine, tick} = setup(project);
+    engine.start();
+    engine.pop('a');
+    tick(TIMING.ask);
+
+    // 观众甲没发弹幕，送 33988（同名“人气票”）-> 直接给 1 号加票且不随改投搬家
+    engine.feed(gift('u1', '甲', '33988', ' 人气票 ', 2, 'alias-1'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 0]);
+    assert.equal(engine.snapshot().run.vote?.people, 1);
+    assert.equal(engine.snapshot().log[0].side, 1);
+    assert.equal(engine.snapshot().log[0].tag, '');
+
+    engine.feed(chat('u1', '甲', '2'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 1]);
+    assert.equal(engine.snapshot().run.vote?.people, 1);
+
+    // 盲盒名命中算 2 号的礼物
+    engine.feed(gift('u2', '乙', '99991', '随机小物件', 1, 'alias-2', '99992', false, '粉丝团灯牌'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 11]);
+    assert.equal(engine.snapshot().run.vote?.people, 2);
+    assert.equal(engine.snapshot().log[0].side, 2);
+
+    // 没设置过的礼物（不在表里且 other 为 0/0）-> 日志 tag='unset'
+    engine.feed(gift('u3', '丙', '88888', '路过礼物', 1, 'unset-1'));
+    assert.equal(engine.snapshot().log[0].tag, 'unset');
+    assert.equal(engine.snapshot().log[0].votes, 0);
+    assert.equal(engine.snapshot().log[0].aff, 0);
+  });
+
+  it('25. 投票期间送只加好感的礼物：不加票、好感先攒着，结果生效后一次补加，只飘一次，再检查下一个问题', () => {
+    const {engine, tick, fxs} = setup(laterProject());
+    engine.start();
+    engine.feed(gift('u0', '甲', 'norm', '糖果', 1, 'idle'));
+    assert.equal(engine.snapshot().run.aff, 10.1);
+
+    engine.pop('a');
+    engine.feed(gift('u1', '甲', 'norm', '糖果', 1, 'k1')); // ask
+    tick(TIMING.ask);
+    engine.feed(gift('u2', '乙', 'norm', '糖果', 2, 'k2')); // vote
+    engine.feed(gift('u2', '乙', 'norm', '糖果', 2, 'k2')); // 同一条不重复攒
+    engine.feed(gift('u3', '丙', 'neg', '倒扣', 1, 'k3'));
+    engine.feed(gift('u4', '丁', 'else', '路过礼物', 1, 'k4')); // 其他礼物
+    engine.feed(gift('u5', '戊', 'p1', '红花', 1, 'k5')); // 算票的只加票，事后也不补好感
+    let run = engine.snapshot().run;
+    assert.deepEqual(run.vote?.votes, [5, 0]);
+    assert.equal(run.aff, 10.1);
+    assert.equal(run.vote?.later, 0.375); // 0.1×3 - 0.05 + 0.125，没有长尾数
+    const kept = engine.snapshot().log.find(l => l.text === '糖果 ×2')!;
+    assert.deepEqual([kept.later, kept.aff, kept.votes, kept.tag], [0.2, 0, 0, '']);
+
+    tick(10_000); // count
+    engine.feed(gift('u6', '己', 'norm', '糖果', 1, 'k6'));
+    assert.equal(engine.snapshot().run.vote?.later, 0.475);
+    tick(4000);
+    assert.equal(engine.snapshot().run.vote?.phase, 'result');
+    assert.equal(engine.snapshot().run.aff, 10.1);
+
+    // 选项 +5 先生效，再补 0.475；画面只飘一次合计
+    fxs.length = 0;
+    tick(TIMING.resultAff);
+    run = engine.snapshot().run;
+    assert.equal(run.aff, 15.575);
+    assert.equal(run.vote?.later, 0);
+    assert.deepEqual(fxs.filter(f => f.fx.type === 'aff').map(f => f.fx), [{type: 'aff', delta: 5.475}]);
+    const [add, end] = engine.snapshot().log;
+    assert.ok(end.text.includes('投票结束') && end.affNow === 15.1);
+    assert.deepEqual([add.kind, add.text, add.aff, add.affNow], ['sys', '补加投票时礼物的好感', 0.475, 15.575]);
+
+    // 15.575 还没到 16，不弹下一个
+    tick(TIMING.result + TIMING.gap);
+    assert.equal(engine.snapshot().run.vote, null);
+
+    // 退回一步：选项和补加的好感一起撤销
+    engine.undo();
+    assert.equal(engine.snapshot().run.aff, 10.1);
+  });
+
+  it('25b. 补加后才跨过触发值：选项没到、加上礼物到了，收起后只弹一次', () => {
+    const {engine, tick} = setup(laterProject());
+    engine.start();
+    engine.pop('a');
+    tick(TIMING.ask);
+    engine.feed(gift('u1', '甲', 'norm', '糖果', 10, 'k1')); // 攒 1，10 + 5 + 1 = 16
+    engine.pick(1);
+    tick(TIMING.resultAff);
+    assert.equal(engine.snapshot().run.aff, 16);
+    assert.equal(engine.snapshot().run.vote?.card, 'a');
+    tick(TIMING.result - TIMING.resultAff + TIMING.gap);
+    assert.equal(engine.snapshot().run.vote?.card, 'b');
+    engine.hide();
+    tick(TIMING.gap * 3);
+    assert.equal(engine.snapshot().run.vote, null);
+  });
+
+  it('25c. 攒着的好感：收起、停止、删卡、弹别的、退回一步都马上补上；重来清掉；换剧情前 settle 加进原剧情；到顶时不超过 100', () => {
+    const begin = () => {
+      const k = setup(laterProject());
+      k.engine.start();
+      k.engine.pop('a');
+      k.tick(TIMING.ask);
+      k.engine.feed(gift('u1', '甲', 'norm', '糖果', 3, 'k1'));
+      assert.equal(k.engine.snapshot().run.vote?.later, 0.3);
+      assert.equal(k.engine.snapshot().run.aff, 10);
+      return k;
+    };
+    for (const [name, act] of [
+      ['收起', k => k.engine.hide()],
+      ['停止', k => k.engine.stop()],
+      ['删掉正在投的卡片', k => { const p = laterProject(); k.engine.update({...p, story: {...p.story, cards: p.story.cards.slice(1)}}); }],
+      ['弹别的问题', k => k.engine.pop('b')],
+      ['退回一步', k => k.engine.undo()],
+    ] as [string, (k: ReturnType<typeof begin>) => void][]) {
+      const k = begin();
+      act(k);
+      assert.equal(k.engine.snapshot().run.aff, 10.3, name);
+      assert.equal(k.progresses.at(-1)?.p.aff, 10.3, name + '要存档');
+      assert.equal(k.engine.snapshot().run.vote?.later ?? 0, 0, name);
+      assert.equal(k.engine.snapshot().log.filter(l => l.text.includes('补加')).length, 1, name);
+      k.tick(20_000 + TIMING.ask);
+      assert.equal(k.engine.snapshot().log.filter(l => l.text.includes('补加')).length, 1, name + '不重复加');
+    }
+
+    // 停止时就算补加后到了触发值，也不会弹新问题
+    const stop = begin();
+    stop.engine.feed(gift('u1', '甲', 'norm', '糖果', 100, 'k2'));
+    stop.engine.stop();
+    assert.equal(stop.engine.snapshot().run.aff, 20.3);
+    assert.equal(stop.engine.snapshot().run.vote, null);
+
+    // 弹别的问题之后退回一步，补加的好感还在
+    const pop = begin();
+    pop.engine.pop('b');
+    pop.engine.undo();
+    assert.equal(pop.engine.snapshot().run.aff, 10.3);
+
+    // 重来：清掉，不补
+    const again = begin();
+    again.engine.restart();
+    again.tick(5000);
+    assert.equal(again.engine.snapshot().run.aff, 10);
+
+    // 换剧情、关软件之前：settle 先存进原来的剧情，load 后不带过去
+    const sw = begin();
+    sw.engine.settle();
+    assert.equal(sw.progresses.at(-1)?.p.aff, 10.3);
+    sw.engine.load(laterProject());
+    assert.equal(sw.engine.snapshot().run.aff, 10);
+    sw.engine.settle();
+    assert.equal(sw.engine.snapshot().run.aff, 10);
+
+    // 到顶
+    const top = begin();
+    top.engine.affect({set: 99.9});
+    top.engine.hide();
+    assert.equal(top.engine.snapshot().run.aff, 100);
+    assert.equal(top.engine.snapshot().log[0].aff, 0.1);
+    assert.ok(top.engine.snapshot().log[0].text.includes('+0.3') && top.engine.snapshot().log[0].text.includes('最高'));
+  });
+
+  it('25d. 两个礼物开关与没开播：关加票时标了边的也攒好感，关加好感时不加也不攒', () => {
+    const p = laterProject();
+    const {engine, tick} = setup(p);
+    engine.pop('a'); // 没按开始，手动弹出
+    tick(TIMING.ask);
+    engine.feed(gift('u1', '甲', 'p1', '红花', 1, 'k0'));
+    engine.feed(gift('u1', '甲', 'norm', '糖果', 1, 'k1'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [5, 0]);
+    assert.equal(engine.snapshot().run.vote?.later, 0);
+    engine.start();
+
+    engine.update({...p, gift: {...p.gift, votes: false}});
+    engine.feed(gift('u1', '甲', 'p1', '红花', 1, 'k2'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [5, 0]);
+    assert.equal(engine.snapshot().run.vote?.later, 3);
+
+    engine.update({...p, gift: {...p.gift, aff: false}});
+    engine.feed(gift('u1', '甲', 'norm', '糖果', 1, 'k3'));
+    assert.equal(engine.snapshot().run.vote?.later, 3);
+    assert.deepEqual([engine.snapshot().log[0].tag, engine.snapshot().log[0].why], ['off', 'aff_off']);
+    engine.feed(gift('u1', '甲', 'p1', '红花', 1, 'k4'));
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 0]);
+
+    // 模拟观众送礼走同一套规则，不再先替人投 1 号
+    engine.update(p);
+    const sim = createSim({onEvent: ev => engine.feed(ev), getGifts: () => p.gift.table});
+    sim.gift('p2', 1);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [10, 5]);
+    sim.dispose();
+  });
+
+  it('26. 日志详单：每种结果与原因、icon、counts 与 affNow、系统日志、clearLog 不影响票数、500 条上限', () => {
+    assert.equal(LIMITS.log, 500);
+    const project = makeProject(
+      {
+        start: 20,
+        cards: [makeAsk('a', 'rise', 90, [{text: '去吃火锅', delta: 5}, {text: '回家睡觉', delta: -3}])],
+        wires: [],
+      },
+      {
+        vote: {...defVote(), seconds: 20, grace: 4, tie: 0},
+        gift: {
+          votes: true,
+          aff: true,
+          table: [
+            {id: 'g-icon', name: '小花花', icon: 'https://example.com/flower.png', price: 1, votes: 5, aff: 3},
+            {id: 'g-neg', name: '恶作剧', icon: '', price: 1, votes: 0, aff: -2},
+            {id: 'g-vote', name: '纯票礼', icon: '', price: 1, votes: 4, aff: 0},
+          ],
+          other: {aff: 0},
+          pick: [['g-icon'], ['g-vote']],
+        },
+      },
+    );
+    const {engine, tick} = setup(project);
+    engine.start();
+
+    // 1. 没在投票时：纯票礼 -> tag='off', why='no_vote', 无 counts
+    engine.feed(gift('u1', '甲', 'g-vote', '纯票礼', 1, 'no-vote-1'));
+    let top = engine.snapshot().log[0];
+    assert.equal(top.tag, 'off');
+    assert.equal(top.why, 'no_vote');
+    assert.equal(top.counts, undefined);
+    assert.equal(top.affNow, 20);
+    assert.equal(top.icon, undefined);
+
+    // 2. 没在投票时：带图标礼物加好感 -> aff=+3, affNow=23, 带 icon, 无 counts
+    engine.feed(gift('u1', '甲', 'g-icon', '小花花', 1, 'aff-plus-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.aff, 3);
+    assert.equal(top.affNow, 23);
+    assert.equal(top.icon, 'https://example.com/flower.png');
+    assert.equal(top.counts, undefined);
+    assert.equal(top.tag, '');
+    assert.equal(top.why, undefined);
+
+    // 3. 没在投票时：负好感礼物 -> aff=-2, affNow=21
+    engine.feed(gift('u1', '甲', 'g-neg', '恶作剧', 1, 'aff-neg-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.aff, -2);
+    assert.equal(top.affNow, 21);
+
+    // 4. 关掉礼物加好感：有好感的礼物 -> tag='off', why='aff_off'
+    engine.update({...project, gift: {...project.gift, aff: false}});
+    engine.feed(gift('u1', '甲', 'g-icon', '小花花', 1, 'aff-off-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.tag, 'off');
+    assert.equal(top.why, 'aff_off');
+    assert.equal(top.affNow, 21);
+    engine.update({...project, gift: {...project.gift, aff: true}});
+
+    // 5. 手动改好感 -> sys 日志，含变化前后与 affNow
+    engine.affect({set: 30});
+    top = engine.snapshot().log[0];
+    assert.equal(top.kind, 'sys');
+    assert.ok(top.text.includes('手动改好感') && top.text.includes('21') && top.text.includes('30'));
+    assert.equal(top.aff, 9);
+    assert.equal(top.affNow, 30);
+
+    // 6. 退回一步 -> sys 日志
+    engine.undo();
+    top = engine.snapshot().log[0];
+    assert.equal(top.kind, 'sys');
+    assert.ok(top.text.includes('退回一步'));
+    assert.equal(top.aff, -9);
+    assert.equal(top.affNow, 21);
+
+    // 7. 弹出问题 -> sys 日志（带标题、counts=[0,0]）
+    engine.pop('a');
+    top = engine.snapshot().log[0];
+    assert.equal(top.kind, 'sys');
+    assert.ok(top.text.includes('弹出问题') && top.text.includes('a'));
+    assert.deepEqual(top.counts, [0, 0]);
+    assert.equal(top.affNow, 21);
+    tick(TIMING.ask);
+
+    // 8. 弹幕 1 号、重复弹幕、弹幕 2 号 -> counts 与 tag 准确且重复不写 why
+    engine.feed(chat('u1', '甲', '1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.side, 1);
+    assert.equal(top.votes, 1);
+    assert.deepEqual(top.counts, [1, 0]);
+    assert.equal(top.affNow, 21);
+
+    engine.feed(chat('u1', '甲', '1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.tag, 'repeat');
+    assert.equal(top.why, undefined);
+    assert.deepEqual(top.counts, [1, 0]);
+
+    engine.feed(chat('u2', '乙', '2'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.side, 2);
+    assert.deepEqual(top.counts, [1, 1]);
+
+    // 9. 只加好感的礼物 -> later 有值、不加票、counts 不变
+    engine.feed(gift('u3', '丙', 'g-neg', '恶作剧', 1, 'later-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.tag, '');
+    assert.equal(top.why, undefined);
+    assert.equal(top.later, -2);
+    assert.equal(top.votes, 0);
+    assert.deepEqual(top.counts, [1, 1]);
+
+    // 10. 算 1 号的礼物 -> side=1, votes=5, icon 有值, counts=[6, 1]
+    engine.feed(gift('u4', '丁', 'g-icon', '小花花', 1, 'pick-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.side, 1);
+    assert.equal(top.votes, 5);
+    assert.equal(top.icon, 'https://example.com/flower.png');
+    assert.deepEqual(top.counts, [6, 1]);
+
+    // 11. 未设置礼物 -> tag='unset', why=undefined, 带 giftId 与 giftName
+    engine.feed(gift('u5', '戊', '99999', '神秘棒棒糖', 2, 'unset-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.tag, 'unset');
+    assert.equal(top.why, undefined);
+    assert.equal(top.giftId, '99999');
+    assert.equal(top.giftName, '神秘棒棒糖');
+    assert.deepEqual(top.counts, [6, 1]);
+
+    // 12. 关掉礼物加票 -> tag='off', why='votes_off'
+    engine.update({...project, gift: {...project.gift, votes: false}});
+    engine.feed(gift('u6', '己', 'g-vote', '纯票礼', 1, 'votes-off-1'));
+    top = engine.snapshot().log[0];
+    assert.equal(top.tag, 'off');
+    assert.equal(top.why, 'votes_off');
+    assert.deepEqual(top.counts, [6, 1]);
+    engine.update({...project, gift: {...project.gift, votes: true}});
+
+    // 13. clearLog 只清日志，不影响当前票数与好感
+    engine.clearLog();
+    assert.equal(engine.snapshot().log.length, 0);
+    assert.deepEqual(engine.snapshot().run.vote?.votes, [6, 1]);
+    assert.equal(engine.snapshot().run.aff, 21);
+
+    // 14. 结束投票出结果 -> sys 日志包含赢家、几比几、好感变化和更新后的 affNow
+    engine.finish();
+    tick(TIMING.resultAff);
+    assert.equal(engine.snapshot().run.aff, 24); // 21 + 5 - 攒着的 2
+    top = engine.snapshot().log[1];
+    assert.equal(top.kind, 'sys');
+    assert.ok(top.text.includes('投票结束') && top.text.includes('1 号') && top.text.includes('6 : 1') && top.text.includes('+5'));
+    assert.equal(top.aff, 5);
+    assert.deepEqual(top.counts, [6, 1]);
+    assert.equal(top.affNow, 26);
+
+    // 15. 上限 500 条：连续写入 600 条后只留最新 500 条
+    tick(TIMING.result - TIMING.resultAff + TIMING.gap);
+    engine.pop('a');
+    tick(TIMING.ask);
+    for (let i = 1; i <= 600; i += 1) {
+      engine.feed(chat(`cap-${i}`, `观众${i}`, i % 2 === 0 ? '2' : '1'));
+    }
+    const capped = engine.snapshot().log;
+    assert.equal(capped.length, 500);
+    assert.equal(capped[0].who, '观众600');
+    assert.equal(capped[499].who, '观众101');
+  });
+
+  it('27. 礼物好感支持三位小数：一万次 0.001、0.1+0.2、数量×小数、负数、上下限、24.999/25 触发、投票期间不加、退回恢复准确值', () => {
+    // A. 连续加一万次 0.001 必须正好是 10（无浮点漂移）
+    const p1 = makeProject(
+      {start: 0, cards: [], wires: []},
+      {
+        gift: {
+          votes: true,
+          aff: true,
+          table: [{id: 'tiny', name: '微尘', icon: '', price: 1, votes: 1, aff: 0.001}],
+          other: {aff: 0},
+          pick: [[], []],
+        },
+      },
+    );
+    const s1 = setup(p1);
+    s1.engine.start();
+    for (let i = 0; i < 10_000; i += 1) {
+      s1.engine.feed(gift(`u-${i}`, '观众', 'tiny', '微尘', 1, ''));
+    }
+    assert.equal(s1.engine.snapshot().run.aff, 10);
+
+    // B. 0.1 + 0.2 = 0.3、数量×小数、负数、上下限（0 到 100）
+    const p2 = makeProject(
+      {start: 0, cards: [], wires: []},
+      {
+        gift: {
+          votes: true,
+          aff: true,
+          table: [
+            {id: 'g01', name: '零点一', icon: '', price: 1, votes: 1, aff: 0.1},
+            {id: 'g02', name: '零点二', icon: '', price: 2, votes: 1, aff: 0.2},
+            {id: 'g005', name: '小星星', icon: '', price: 1, votes: 1, aff: 0.005},
+            {id: 'gneg', name: '捣蛋', icon: '', price: 1, votes: 0, aff: -0.25},
+          ],
+          other: {aff: 0.125},
+          pick: [[], []],
+        },
+      },
+    );
+    const s2 = setup(p2);
+    s2.engine.start();
+    s2.engine.feed(gift('u1', '甲', 'g01', '零点一', 1, 't1'));
+    s2.engine.feed(gift('u1', '甲', 'g02', '零点二', 1, 't2'));
+    assert.equal(s2.engine.snapshot().run.aff, 0.3);
+
+    // 一次送多个：3 × 0.005 = 0.015，累计 0.315
+    s2.engine.feed(gift('u2', '乙', 'g005', '小星星', 3, 't3'));
+    assert.equal(s2.engine.snapshot().run.aff, 0.315);
+    assert.equal(s2.engine.snapshot().log[0].aff, 0.015);
+    assert.equal(s2.engine.snapshot().log[0].affNow, 0.315);
+
+    // 其他礼物好感小数：2 × 0.125 = 0.25 -> 0.565
+    s2.engine.feed(gift('u2', '乙', 'unknown', '路过礼物', 2, 't4'));
+    assert.equal(s2.engine.snapshot().run.aff, 0.565);
+
+    // 负数礼物：-0.25 -> 0.315；再送 3 个 (-0.75) 夹到下限 0
+    s2.engine.feed(gift('u3', '丙', 'gneg', '捣蛋', 1, 't5'));
+    assert.equal(s2.engine.snapshot().run.aff, 0.315);
+    assert.equal(s2.engine.snapshot().log[0].aff, -0.25);
+    s2.engine.feed(gift('u3', '丙', 'gneg', '捣蛋', 3, 't6'));
+    assert.equal(s2.engine.snapshot().run.aff, 0);
+    assert.equal(s2.fxs.at(-1)?.fx.type, 'aff');
+    assert.equal((s2.fxs.at(-1)?.fx as {type: 'aff'; delta: number}).delta, -0.315);
+
+    // 上限 100：从 99.995 加 0.01 -> 100，fx.delta 精确为 0.005
+    s2.engine.affect({set: 99.995});
+    assert.equal(s2.engine.snapshot().run.aff, 99.995);
+    s2.engine.feed(gift('u4', '丁', 'g005', '小星星', 2, 't7'));
+    assert.equal(s2.engine.snapshot().run.aff, 100);
+    assert.equal((s2.fxs.at(-1)?.fx as {type: 'aff'; delta: number}).delta, 0.005);
+
+    // C. 触发判断：24.999 不能触发“涨到 25”，25 才触发且只弹一次；还差不出现长尾数；跌到同理
+    const story: Story = {
+      start: 24,
+      cards: [
+        makeAsk('rise25', 'rise', 25),
+        makeAsk('fall20', 'fall', 20),
+      ],
+      wires: [],
+    };
+    const p3 = makeProject(story, {
+      gift: {
+        votes: true,
+        aff: true,
+        table: [
+          {id: 'g001', name: '一丝', icon: '', price: 1, votes: 2, aff: 0.001},
+          {id: 'gm001', name: '微扣', icon: '', price: 1, votes: 0, aff: -0.001},
+        ],
+        other: {aff: 0},
+        pick: [[], []],
+      },
+    });
+    const s3 = setup(p3);
+    s3.engine.start();
+
+    // 累加到 24.999：不触发 rise25，且 next.need 精确为 0.001
+    s3.engine.affect({set: 24.998});
+    s3.engine.feed(gift('u1', '甲', 'g001', '一丝', 1, 'tr1'));
+    assert.equal(s3.engine.snapshot().run.aff, 24.999);
+    assert.equal(s3.engine.snapshot().run.vote, null);
+    const riseNext = s3.engine.snapshot().run.next.find(n => n.card === 'rise25')!;
+    assert.equal(riseNext.need, 0.001);
+
+    // 再加 0.001 跨到 25 -> 弹出 rise25
+    s3.engine.feed(gift('u1', '甲', 'g001', '一丝', 1, 'tr2'));
+    assert.equal(s3.engine.snapshot().run.aff, 25);
+    assert.equal(s3.engine.snapshot().run.vote?.card, 'rise25');
+
+    // 投票期间送的小数礼物不算票、先不加好感
+    s3.engine.feed(gift('u1', '甲', 'g001', '一丝', 5, 'tr-ask'));
+    assert.equal(s3.engine.snapshot().run.aff, 25);
+    s3.tick(TIMING.ask);
+    s3.engine.feed(chat('u1', '甲', '1'));
+    s3.engine.feed(gift('u1', '甲', 'g001', '一丝', 3, 'tr-vote'));
+    assert.equal(s3.engine.snapshot().run.aff, 25);
+    assert.deepEqual(s3.engine.snapshot().run.vote?.votes, [1, 0]);
+    assert.equal(s3.engine.snapshot().run.vote?.later, 0.008);
+
+    // 完成 rise25（1 号 +5，补加 0.008 -> 30.008）后继续加小数，不会再次弹出 rise25
+    s3.engine.finish();
+    s3.tick(TIMING.result + TIMING.gap);
+    assert.equal(s3.engine.snapshot().run.aff, 30.008);
+    s3.engine.feed(gift('u2', '乙', 'g001', '一丝', 1, 'tr-after'));
+    assert.equal(s3.engine.snapshot().run.aff, 30.009);
+    assert.equal(s3.engine.snapshot().run.vote, null);
+
+    // 跌到 20.001 不触发 fall20，再减 0.001 到 20 才触发
+    s3.tick(1000);
+    s3.engine.affect({set: 20.002});
+    s3.engine.feed(gift('u3', '丙', 'gm001', '微扣', 1, 'tf1'));
+    assert.equal(s3.engine.snapshot().run.aff, 20.001);
+    assert.equal(s3.engine.snapshot().run.vote, null);
+    const fallNext = s3.engine.snapshot().run.next.find(n => n.card === 'fall20')!;
+    assert.equal(fallNext.need, 0.001);
+
+    s3.engine.feed(gift('u3', '丙', 'gm001', '微扣', 1, 'tf2'));
+    assert.equal(s3.engine.snapshot().run.aff, 20);
+    assert.equal(s3.engine.snapshot().run.vote?.card, 'fall20');
+
+    // D. 退回一步恢复准确小数
+    s3.engine.hide();
+    s3.tick(1000);
+    s3.engine.affect({set: 12.345});
+    s3.tick(1000);
+    s3.engine.affect({set: 45.678});
+    assert.equal(s3.engine.snapshot().run.aff, 45.678);
+    s3.engine.undo();
+    assert.equal(s3.engine.snapshot().run.aff, 12.345);
+    assert.equal(s3.engine.snapshot().log[0].aff, -33.333);
+    assert.equal(s3.engine.snapshot().log[0].affNow, 12.345);
+  });
+
+  it('28. matchGiftRule 同名同价判断：编号相同或去空格同名同价算已添加，同价不同名/同名不同价不算', () => {
+    const table = [
+      {id: '34102', name: '人气票', icon: '', price: 1, votes: 1, aff: 0.005},
+      {id: '31164', name: ' 粉丝团灯牌 ', icon: '', price: 1, votes: 1, aff: 0.01},
+    ];
+    // 编号相同命中
+    assert.equal(matchGiftRule(table, {id: '34102', name: '别的名字', price: 99})?.id, '34102');
+    // 编号不同但名字（去首尾空格）和价格相同命中
+    assert.equal(matchGiftRule(table, {id: '33988', name: ' 人气票 ', price: 1})?.id, '34102');
+    assert.equal(matchGiftRule(table, {id: '34001', name: '粉丝团灯牌', price: 1})?.id, '31164');
+    // 同名但价格不同不命中
+    assert.equal(matchGiftRule(table, {id: '99999', name: '人气票', price: 10}), undefined);
+    // 表里那条不知道价格（从日志加进来的，价格是 0）时只看名字
+    const fromLog = [{id: '1', name: '饭团', icon: '', price: 0, votes: 1, aff: 0.1}];
+    assert.equal(matchGiftRule(fromLog, {id: '2', name: '饭团', price: 10})?.id, '1');
+    // 同价但名字不同不命中
+    assert.equal(matchGiftRule(table, {id: '88888', name: '小花花', price: 1}), undefined);
   });
 });

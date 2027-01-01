@@ -1,13 +1,16 @@
 import type {Clock, CreateEngine, Engine, EngineEvents, LiveEvent} from './api.ts';
+import {addAff, clampAff, fmtAff, fromMilli, roundAff, signedAff, subAff, toMilli} from '../shared/aff.ts';
 import {defGift, defLook, defProgress, defVote, LIMITS, TIMING} from '../shared/defaults.ts';
+import {giftSide, sideGifts} from '../shared/gift.ts';
 import type {
   Card,
   Fx,
   GiftRule,
   Log,
+  LogWhy,
   Next,
-  OverlayGift,
   OverlayState,
+  Pair,
   Phase,
   Progress,
   Project,
@@ -101,10 +104,6 @@ function createThrottle(clock: Clock, intervalMs: number, emit: () => void): Thr
   };
 }
 
-function clampAff(v: number): number {
-  return Math.max(0, Math.min(100, Math.round(v)));
-}
-
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
 }
@@ -129,7 +128,7 @@ function sameList(a: string[], b: string[]): boolean {
 }
 
 function progressEqual(a: Progress, b: Progress): boolean {
-  if (a.aff !== b.aff || a.over !== b.over) return false;
+  if (toMilli(a.aff) !== toMilli(b.aff) || a.over !== b.over) return false;
   if (!sameList(a.wait, b.wait) || !sameList(a.done, b.done) || !sameList(a.asked2, b.asked2)) {
     return false;
   }
@@ -154,8 +153,8 @@ function emptyProject(): Project {
 }
 
 function inTriggerZone(card: Card, aff: number): boolean {
-  if (card.when === 'rise') return aff >= card.value;
-  if (card.when === 'fall') return aff <= card.value;
+  if (card.when === 'rise') return toMilli(aff) >= toMilli(card.value);
+  if (card.when === 'fall') return toMilli(aff) <= toMilli(card.value);
   return true;
 }
 
@@ -181,6 +180,9 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
   let cardMap = new Map<string, Card>();
   let incomingSet = new Set<string>();
   let giftMap = new Map<string, GiftRule>();
+  let giftNameMap = new Map<string, GiftRule>();
+  /** 投票期间攒着的礼物好感（千分之一） */
+  let laterMilli = 0;
 
   let runOn = false;
   let startedOnce = false;
@@ -223,8 +225,11 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     }
 
     giftMap = new Map();
+    giftNameMap = new Map();
     for (const rule of project.gift.table) {
-      if (rule.id) giftMap.set(rule.id, rule);
+      if (rule.id && !giftMap.has(rule.id)) giftMap.set(rule.id, rule);
+      const trimmedName = rule.name.trim();
+      if (trimmedName && !giftNameMap.has(trimmedName)) giftNameMap.set(trimmedName, rule);
     }
   };
 
@@ -264,7 +269,11 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     }, TIMING.gap);
   };
 
+  const currentCounts = (): Pair | undefined =>
+    vote && vote.phase !== 'result' ? vote.tally.votes : undefined;
+
   const logOfflinePause = () => {
+    const counts = currentCounts();
     pushLog({
       who: '',
       kind: 'sys',
@@ -274,6 +283,8 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       aff: 0,
       tag: '',
       sim: false,
+      ...(counts ? {counts} : {}),
+      affNow: progress.aff,
     }, true);
   };
 
@@ -294,7 +305,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       phase: vote.phase,
       votes: vote.tally.votes,
       people: vote.tally.people,
-      held: vote.tally.held,
+      later: fromMilli(laterMilli),
       left,
       total: vote.total,
       running: vote.running,
@@ -339,15 +350,15 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       let need = 0;
       let prog = 1;
       if (card.when === 'rise') {
-        need = Math.max(0, card.value - aff);
+        need = Math.max(0, subAff(card.value, aff));
         const base = w ? w.base : aff;
-        if (base >= card.value) prog = w && w.armed ? 1 : 0;
-        else prog = clamp01((aff - base) / (card.value - base));
+        if (toMilli(base) >= toMilli(card.value)) prog = w && w.armed ? 1 : 0;
+        else prog = clamp01((toMilli(aff) - toMilli(base)) / (toMilli(card.value) - toMilli(base)));
       } else if (card.when === 'fall') {
-        need = Math.max(0, aff - card.value);
+        need = Math.max(0, subAff(aff, card.value));
         const base = w ? w.base : aff;
-        if (base <= card.value) prog = w && w.armed ? 1 : 0;
-        else prog = clamp01((base - aff) / (base - card.value));
+        if (toMilli(base) <= toMilli(card.value)) prog = w && w.armed ? 1 : 0;
+        else prog = clamp01((toMilli(base) - toMilli(aff)) / (toMilli(base) - toMilli(card.value)));
       }
 
       const satisfied = Boolean(w && w.armed && inTriggerZone(card, aff));
@@ -381,13 +392,6 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     canUndo: undoStack.length > 0,
   });
 
-  const resolveOverlayGift = (id: string): OverlayGift | null => {
-    if (!project.gift.votes || !id) return null;
-    const rule = giftMap.get(id);
-    if (!rule || rule.votes <= 0) return null;
-    return {name: rule.name, icon: rule.icon};
-  };
-
   const buildOverlay = (): OverlayState => {
     const v = buildVoteRun(clock.now());
     let overlayVote: OverlayState['vote'] = null;
@@ -405,10 +409,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         small: v.small && (v.phase === 'ask' || v.phase === 'vote'),
         question: card ? card.title : '',
         options: card && card.options.length >= 2 ? [card.options[0].text, card.options[1].text] : ['', ''],
-        gifts: [
-          resolveOverlayGift(project.gift.pick[0]),
-          resolveOverlayGift(project.gift.pick[1]),
-        ],
+        gifts: [sideGifts(project.gift, 1), sideGifts(project.gift, 2)],
         chat: project.vote.danmaku,
       };
     }
@@ -538,13 +539,13 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       return {armed: !suppressIfInZone, base: startAff, when: 'now'};
     }
     if (card.when === 'rise') {
-      return {armed: suppressIfInZone ? startAff < card.value : true, base: startAff, when: 'rise'};
+      return {armed: suppressIfInZone ? toMilli(startAff) < toMilli(card.value) : true, base: startAff, when: 'rise'};
     }
     // fall：自由卡片在首次开播前还不算开始等
     if (isFreeUnstarted) {
       return {armed: false, base: startAff, when: 'fall'};
     }
-    return {armed: startAff > card.value, base: startAff, when: 'fall'};
+    return {armed: toMilli(startAff) > toMilli(card.value), base: startAff, when: 'fall'};
   };
 
   const initAllWatches = (suppressAll: boolean) => {
@@ -595,14 +596,14 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       const isFreeUnstarted = !inWait && !doneSet.has(c.id) && !startedOnce;
 
       if (c.when === 'rise') {
-        if (aff < c.value) {
+        if (toMilli(aff) < toMilli(c.value)) {
           w.armed = true;
-          if (aff < w.base) w.base = aff;
+          if (toMilli(aff) < toMilli(w.base)) w.base = aff;
         }
       } else if (c.when === 'fall') {
-        if (aff > c.value) {
+        if (toMilli(aff) > toMilli(c.value)) {
           if (!isFreeUnstarted) w.armed = true;
-          if (aff > w.base) w.base = aff;
+          if (toMilli(aff) > toMilli(w.base)) w.base = aff;
         }
       }
     }
@@ -614,10 +615,39 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     dueQueue = dueQueue.filter(id => id !== cardId);
     const aff = progress.aff;
     if (card.when === 'rise') {
-      watchMap.set(cardId, {armed: aff < card.value, base: aff, when: 'rise'});
+      watchMap.set(cardId, {armed: toMilli(aff) < toMilli(card.value), base: aff, when: 'rise'});
     } else if (card.when === 'fall') {
-      watchMap.set(cardId, {armed: aff > card.value, base: aff, when: 'fall'});
+      watchMap.set(cardId, {armed: toMilli(aff) > toMilli(card.value), base: aff, when: 'fall'});
     }
+  };
+
+  /** 把攒着的礼物好感一次加上；只改好感和记日志，要不要弹下一个由调用的地方决定。返回实际变化 */
+  const addLater = (withFx: boolean): number => {
+    if (laterMilli === 0) return 0;
+    const sum = fromMilli(laterMilli);
+    laterMilli = 0;
+    const preAff = progress.aff;
+    const postAff = clampAff(addAff(preAff, sum));
+    const delta = subAff(postAff, preAff);
+    if (delta !== 0) {
+      progress.aff = postAff;
+      lastDir = delta > 0 ? 1 : -1;
+      updateWatchesForAff(postAff);
+      if (withFx) emitFxImmediate({type: 'aff', delta});
+    }
+    pushLog({
+      who: '',
+      kind: 'sys',
+      text: delta === sum ? '补加投票时礼物的好感' : `补加投票时礼物的好感（共 ${signedAff(sum)}，已到${sum > 0 ? '最高' : '最低'}）`,
+      side: 0,
+      votes: 0,
+      aff: delta,
+      tag: '',
+      sim: false,
+      affNow: postAff,
+    }, true);
+    if (delta !== 0) emitProgress();
+    return delta;
   };
 
   const triggerEnding = (card: Card) => {
@@ -658,6 +688,18 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     };
 
     emitState(true);
+    pushLog({
+      who: '',
+      kind: 'sys',
+      text: `弹出问题：${card.title}`,
+      side: 0,
+      votes: 0,
+      aff: 0,
+      tag: '',
+      sim: false,
+      counts: [0, 0],
+      affNow: progress.aff,
+    }, true);
     phaseTimer = clock.setTimeout(() => {
       phaseTimer = null;
       if (vote && vote.phase === 'ask') {
@@ -801,10 +843,10 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     vote.resultApplied = true;
 
     const preAff = progress.aff;
-    const postAff = clampAff(preAff + delta);
+    const postAff = clampAff(addAff(preAff, delta));
     progress.aff = postAff;
-    if (postAff > preAff) lastDir = 1;
-    else if (postAff < preAff) lastDir = -1;
+    if (toMilli(postAff) > toMilli(preAff)) lastDir = 1;
+    else if (toMilli(postAff) < toMilli(preAff)) lastDir = -1;
 
     progress.path.push({card: card.id, option: optionIdx});
     if (progress.done.includes(card.id)) {
@@ -823,7 +865,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       progress.wait = cardMap.has(gotoId) ? [gotoId] : [];
       if (gotoId === card.id) {
         if (card.when === 'fall') {
-          watchMap.set(card.id, {armed: preAff > card.value || postAff > card.value, base: postAff, when: 'fall'});
+          watchMap.set(card.id, {armed: toMilli(preAff) > toMilli(card.value) || toMilli(postAff) > toMilli(card.value), base: postAff, when: 'fall'});
         } else {
           watchMap.set(card.id, {armed: true, base: postAff, when: card.when});
         }
@@ -850,7 +892,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         const target = cardMap.get(id);
         if (!target) continue;
         if (target.when === 'fall') {
-          watchMap.set(id, {armed: preAff > target.value || postAff > target.value, base: postAff, when: 'fall'});
+          watchMap.set(id, {armed: toMilli(preAff) > toMilli(target.value) || toMilli(postAff) > toMilli(target.value), base: postAff, when: 'fall'});
         } else {
           watchMap.set(id, {armed: true, base: postAff, when: target.when});
         }
@@ -860,7 +902,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     // 允许再问一次且未用掉时，从选后好感起观察是否离开触发区
     if (card.again && !progress.asked2.includes(card.id) && !progress.wait.includes(card.id)) {
       watchMap.set(card.id, {
-        armed: card.when === 'rise' ? postAff < card.value : postAff > card.value,
+        armed: card.when === 'rise' ? toMilli(postAff) < toMilli(card.value) : toMilli(postAff) > toMilli(card.value),
         base: postAff,
         when: card.when,
       });
@@ -869,8 +911,28 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     syncWatchesWithWaiting();
     updateWatchesForAff(postAff);
 
-    if (postAff !== preAff) {
-      emitFxImmediate({type: 'aff', delta: postAff - preAff});
+    const deltaAff = subAff(postAff, preAff);
+    const finalCounts = vote.tally.votes;
+    const optLabel = opt?.text ? `“${opt.text}”` : '';
+    const deltaLabel =
+      deltaAff > 0 ? `好感 +${fmtAff(deltaAff)}` : deltaAff < 0 ? `好感 −${fmtAff(Math.abs(deltaAff))}` : '好感不变';
+    pushLog({
+      who: '',
+      kind: 'sys',
+      text: `投票结束：${vote.winner} 号${optLabel}胜出（${finalCounts[0]} : ${finalCounts[1]}），${deltaLabel}`,
+      side: vote.winner,
+      votes: 0,
+      aff: deltaAff,
+      tag: '',
+      sim: false,
+      counts: finalCounts,
+      affNow: postAff,
+    }, true);
+
+    // 选项的好感先生效，再补加投票时攒的礼物好感；画面只飘一次合计
+    const fxDelta = addAff(deltaAff, addLater(false));
+    if (fxDelta !== 0) {
+      emitFxImmediate({type: 'aff', delta: fxDelta});
     }
 
     emitProgress();
@@ -926,17 +988,37 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     }
   };
 
-  const applyAffDelta = (nextAff: number, emitAffFx: boolean, immediateState: boolean) => {
+  const applyAffDelta = (
+    nextAff: number,
+    emitAffFx: boolean,
+    immediateState: boolean,
+    manualPrevAff?: number,
+  ) => {
     const preAff = progress.aff;
     const postAff = clampAff(nextAff);
-    if (postAff === preAff) return false;
+    if (toMilli(postAff) === toMilli(preAff)) return false;
 
     progress.aff = postAff;
-    lastDir = postAff > preAff ? 1 : -1;
+    lastDir = toMilli(postAff) > toMilli(preAff) ? 1 : -1;
     updateWatchesForAff(postAff);
 
     if (emitAffFx) {
-      emitFxImmediate({type: 'aff', delta: postAff - preAff});
+      emitFxImmediate({type: 'aff', delta: subAff(postAff, preAff)});
+    }
+    if (manualPrevAff !== undefined) {
+      const counts = currentCounts();
+      pushLog({
+        who: '',
+        kind: 'sys',
+        text: `手动改好感：${fmtAff(manualPrevAff)} → ${fmtAff(postAff)}`,
+        side: 0,
+        votes: 0,
+        aff: subAff(postAff, manualPrevAff),
+        tag: '',
+        sim: false,
+        ...(counts ? {counts} : {}),
+        affNow: postAff,
+      }, true);
     }
     emitProgress();
 
@@ -961,6 +1043,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       suppressCardAfterHide(prev.card);
       syncWatchesWithWaiting();
     }
+    addLater(true);
   };
 
   const handleChat = (e: Extract<LiveEvent, {kind: 'chat'}>) => {
@@ -970,64 +1053,68 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
     const side = parseVote(e.text);
     if (side === 0) return;
 
-    const res = vote.tally.vote(e.uid, side);
+    const counted = vote.tally.vote(e.uid, side);
     pushLog({
       who: e.name,
       kind: 'chat',
       text: e.text.trim(),
       side,
-      votes: res.repeat ? 0 : 1,
+      votes: counted ? 1 : 0,
       aff: 0,
-      tag: res.repeat ? 'repeat' : '',
+      tag: counted ? '' : 'repeat',
       sim: e.sim,
+      counts: vote.tally.votes,
+      affNow: progress.aff,
     });
 
-    if (res.released > 0) {
-      emitGiftFx(side, res.released, res.releasedText);
-    }
-    if (res.changed) {
-      emitState(false);
-    }
+    if (counted) emitState(false);
   };
 
   const handleGift = (e: Extract<LiveEvent, {kind: 'gift'}>) => {
     if (tidCache.seen(e.tid)) return;
     if (!Number.isFinite(e.count) || e.count <= 0) return;
 
-    const rule = lookupGiftRule(giftMap, project.gift.other, e.gift, e.box);
-    const acceptingVote = vote !== null && (vote.phase === 'vote' || vote.phase === 'count' || vote.phase === 'choose');
-    const giftVotes = project.gift.votes && acceptingVote ? Math.max(0, Math.round(e.count * rule.votes)) : 0;
-    const giftAff = project.gift.aff && runOn ? Math.round(e.count * rule.aff) : 0;
+    const rule = lookupGiftRule(
+      giftMap,
+      project.gift.other,
+      e.gift,
+      e.box,
+      e.giftName,
+      e.boxName ?? '',
+      giftNameMap,
+    );
+    // 投票期间（ask / vote / count / choose）：算票的礼物只加票；其他礼物的好感先攒着，投票结束后再加。
+    // result 按没有投票处理
+    const inVoting =
+      vote !== null &&
+      (vote.phase === 'ask' || vote.phase === 'vote' || vote.phase === 'count' || vote.phase === 'choose');
+    const side: Side = inVoting ? giftSide(project.gift, rule) : 0;
+    const giftVotes = side ? Math.max(0, Math.round(e.count * rule.votes)) : 0;
+    const affAmount = !side && project.gift.aff && runOn ? roundAff(e.count * rule.aff) : 0;
+    const giftAff = inVoting ? 0 : affAmount;
+    const later = inVoting ? affAmount : 0;
     const text = `${e.giftName} ×${e.count}`;
 
-    let pickSide: Side = 0;
-    if (rule.id) {
-      if (rule.id === project.gift.pick[0]) pickSide = 1;
-      else if (rule.id === project.gift.pick[1]) pickSide = 2;
-    }
-
-    let side: Side = 0;
     let tag: Log['tag'] = '';
-    let voteChanged = false;
+    let why: LogWhy | undefined;
 
-    if (giftVotes > 0 && vote) {
-      if (pickSide === 1 || pickSide === 2) {
-        vote.tally.pickGift(e.uid, pickSide, giftVotes);
-        side = pickSide;
-        emitGiftFx(pickSide, giftVotes, text);
+    if (side && vote) {
+      vote.tally.gift(e.uid, side, giftVotes);
+      emitGiftFx(side, giftVotes, text);
+    } else if (later !== 0) {
+      laterMilli += toMilli(later);
+    } else if (giftAff === 0) {
+      const marked = rule.votes > 0 && project.gift.pick.some(ids => ids.includes(rule.id));
+      if (rule.aff === 0 && !marked) {
+        tag = 'unset';
       } else {
-        const res = vote.tally.gift(e.uid, giftVotes, text);
-        side = res.side;
-        if (res.held) {
-          tag = 'held';
-        } else if (res.side === 1 || res.side === 2) {
-          emitGiftFx(res.side, giftVotes, text);
-        }
+        tag = 'off';
+        why = rule.aff !== 0 && !project.gift.aff ? 'aff_off' : inVoting && rule.aff === 0 ? 'votes_off' : 'no_vote';
       }
-      voteChanged = true;
-    } else if (giftVotes === 0 && giftAff === 0) {
-      tag = 'off';
     }
+
+    const postAff = giftAff !== 0 ? clampAff(addAff(progress.aff, giftAff)) : progress.aff;
+    const counts = inVoting && vote ? vote.tally.votes : undefined;
 
     pushLog({
       who: e.name,
@@ -1038,19 +1125,27 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       aff: giftAff,
       tag,
       sim: e.sim,
+      ...(counts ? {counts} : {}),
+      affNow: postAff,
+      ...(later !== 0 ? {later} : {}),
+      ...(rule.icon ? {icon: rule.icon} : {}),
+      ...(why ? {why} : {}),
+      giftId: e.gift,
+      giftName: e.giftName,
     });
 
     let affChanged = false;
     if (giftAff !== 0) {
-      affChanged = applyAffDelta(progress.aff + giftAff, true, false);
+      affChanged = applyAffDelta(addAff(progress.aff, giftAff), true, false);
     }
-    if (voteChanged && !affChanged) {
+    if ((side || later !== 0) && !affChanged) {
       emitState(false);
     }
   };
 
   const engine: Engine = {
-    load(p: Project) {
+    load(p: Project, options?: {keepLog?: boolean}) {
+      const keepLog = !!options?.keepLog;
       clearVoteTimers();
       clearMiniTimer();
       clearGapTimer();
@@ -1058,7 +1153,11 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       giftFxTimes = [];
       runThrottle.reset();
       overlayThrottle.reset();
-      logThrottle.reset();
+      if (keepLog) {
+        logThrottle.flush();
+      } else {
+        logThrottle.reset();
+      }
 
       project = structuredClone(p);
       progress = cloneProgress(project.progress);
@@ -1068,18 +1167,21 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       runOn = false;
       startedOnce = false;
       vote = null;
+      laterMilli = 0;
       dueQueue = [];
       lastDir = 0;
       undoStack = [];
       lastUndoWasAffect = false;
       lastAffectAt = -Infinity;
-      logs = [];
-      pendingLogs = [];
+      if (!keepLog) {
+        logs = [];
+        pendingLogs = [];
+      }
 
       initAllWatches(false);
 
       if (!disposed) {
-        events.log([], true);
+        if (!keepLog) events.log([], true);
         emitState(true);
       }
     },
@@ -1115,6 +1217,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       syncWatchesWithWaiting();
 
       if (cancelledVote) {
+        addLater(true);
         emitState(true);
         if (runOn) startGap();
         return;
@@ -1173,7 +1276,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
         const doneSet = new Set(progress.done);
         for (const c of project.story.cards) {
           if (!incomingSet.has(c.id) && !waitSet.has(c.id) && !doneSet.has(c.id) && c.when === 'fall') {
-            watchMap.set(c.id, {armed: progress.aff > c.value, base: progress.aff, when: 'fall'});
+            watchMap.set(c.id, {armed: toMilli(progress.aff) > toMilli(c.value), base: progress.aff, when: 'fall'});
           }
         }
       }
@@ -1206,6 +1309,7 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       clearGapTimer();
       clearGiftFxPending();
       vote = null;
+      laterMilli = 0;
       dueQueue = [];
       lastDir = 0;
       progress = defProgress(clampAff(project.story.start));
@@ -1230,7 +1334,22 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       clearGiftFxPending();
       vote = null;
       dueQueue = [];
+      const prevAff = progress.aff;
       progress = undoStack.pop()!;
+      const delta = subAff(progress.aff, prevAff);
+      pushLog({
+        who: '',
+        kind: 'sys',
+        text: delta === 0 ? '退回一步' : `退回一步（好感 ${fmtAff(prevAff)} → ${fmtAff(progress.aff)}）`,
+        side: 0,
+        votes: 0,
+        aff: delta,
+        tag: '',
+        sim: false,
+        affNow: progress.aff,
+      }, true);
+      // 被打断的投票里攒着的礼物好感不能丢
+      addLater(true);
       // 撤销后按 hide 规则处理，防止立刻重新弹出
       initAllWatches(true);
       emitProgress();
@@ -1239,12 +1358,13 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
 
     affect(p: {add?: number; set?: number}) {
       if (disposed) return;
-      const raw = p.set !== undefined ? p.set : progress.aff + (p.add ?? 0);
+      const prevAff = progress.aff;
+      const raw = p.set !== undefined ? p.set : addAff(prevAff, p.add ?? 0);
       if (!Number.isFinite(raw)) return;
       const target = clampAff(raw);
-      if (target === progress.aff) return;
+      if (toMilli(target) === toMilli(prevAff)) return;
       pushUndo(true);
-      applyAffDelta(target, true, false);
+      applyAffDelta(target, true, false, prevAff);
     },
 
     pop(cardId: string) {
@@ -1252,9 +1372,10 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       const card = cardMap.get(cardId);
       if (!card) return;
 
-      pushUndo(false);
       clearGapTimer();
+      // 先收起并补加攒着的好感，再记退回点，退回时才不会把它丢掉
       cancelActiveVoteForHide();
+      pushUndo(false);
 
       const hadOver = progress.over !== '';
       if (card.kind === 'end') {
@@ -1385,6 +1506,50 @@ export const createEngine: CreateEngine = (events: EngineEvents, clock: Clock): 
       if (disposed || !vote) return;
       if (vote.phase === 'result') return;
       enterResultPhase(side);
+    },
+
+    settle() {
+      if (!disposed) addLater(false);
+    },
+
+    logSys(text: string) {
+      if (disposed || !text) return;
+      const counts = currentCounts();
+      pushLog({
+        who: '',
+        kind: 'sys',
+        text,
+        side: 0,
+        votes: 0,
+        aff: 0,
+        tag: '',
+        sim: false,
+        ...(counts ? {counts} : {}),
+        affNow: progress.aff,
+      }, true);
+    },
+
+    clearLog() {
+      if (disposed) return;
+      logThrottle.cancel();
+      logs = [];
+      pendingLogs = [];
+      events.log([], true);
+    },
+
+    exportLogs(): Log[] {
+      return structuredClone(logs.slice(-LIMITS.log));
+    },
+
+    restoreLogs(items: Log[]) {
+      if (disposed) return;
+      logThrottle.cancel();
+      pendingLogs = [];
+      logs = structuredClone(items.slice(-LIMITS.log));
+      for (const item of logs) {
+        if (item.id >= nextLogId) nextLogId = item.id + 1;
+      }
+      events.log(logs.slice(-LIMITS.log).reverse(), true);
     },
 
     snapshot() {

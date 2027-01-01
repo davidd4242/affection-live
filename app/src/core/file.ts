@@ -12,6 +12,7 @@ import type {
   Wire,
 } from '../shared/types.ts';
 import { LIMITS, defGift, defLook, defProgress, defVote } from '../shared/defaults.ts';
+import { clampAff, clampAffRange } from '../shared/aff.ts';
 
 export type ImportedData = {
   story: Story;
@@ -257,31 +258,31 @@ export function validateGift(raw: unknown): GiftSet {
         icon: validateGiftIcon(item.icon),
         price: isFiniteNum(item.price) ? clampNum(item.price, 0, 10_000_000) : 0,
         votes: isFiniteNum(item.votes) ? clampInt(item.votes, 0, 100000) : 0,
-        aff: isFiniteNum(item.aff) ? clampInt(item.aff, -100, 100) : 0,
+        aff: isFiniteNum(item.aff) ? clampAffRange(item.aff, -100, 100) : 0,
       });
     }
   }
 
   const rawOther = isRecord(raw.other) ? raw.other : {};
-  let pick: [string, string] = ['', ''];
-  if (
-    Array.isArray(raw.pick) &&
-    raw.pick.length === 2 &&
-    typeof raw.pick[0] === 'string' &&
-    typeof raw.pick[1] === 'string'
-  ) {
-    const p0 = seenIds.has(raw.pick[0]) ? raw.pick[0] : '';
-    const p1Raw = seenIds.has(raw.pick[1]) ? raw.pick[1] : '';
-    const p1 = p0 !== '' && p0 === p1Raw ? '' : p1Raw;
-    pick = [p0, p1];
+  // 0.6.0 及以前每边只有一种，存成一个字符串；现在每边是一串编号。同一种两边都有时算 1 号
+  const pick: [string[], string[]] = [[], []];
+  if (Array.isArray(raw.pick)) {
+    const used = new Set<string>();
+    for (const i of [0, 1] as const) {
+      const ids: unknown[] = Array.isArray(raw.pick[i]) ? raw.pick[i] : [raw.pick[i]];
+      for (const id of ids) {
+        if (typeof id !== 'string' || !seenIds.has(id) || used.has(id)) continue;
+        used.add(id);
+        pick[i].push(id);
+      }
+    }
   }
   return {
     votes: typeof raw.votes === 'boolean' ? raw.votes : def.votes,
     aff: typeof raw.aff === 'boolean' ? raw.aff : def.aff,
     table,
     other: {
-      votes: isFiniteNum(rawOther.votes) ? clampInt(rawOther.votes, 0, 100000) : def.other.votes,
-      aff: isFiniteNum(rawOther.aff) ? clampInt(rawOther.aff, -100, 100) : def.other.aff,
+      aff: isFiniteNum(rawOther.aff) ? clampAffRange(rawOther.aff, -100, 100) : def.other.aff,
     },
     pick,
   };
@@ -345,7 +346,7 @@ const validateProgressInternal = (
   const askIds = new Set(story.cards.filter((c) => c.kind === 'ask').map((c) => c.id));
   const endIds = new Set(story.cards.filter((c) => c.kind === 'end').map((c) => c.id));
 
-  const aff = isFiniteNum(raw.aff) ? clampInt(raw.aff, 0, 100) : story.start;
+  const aff = isFiniteNum(raw.aff) ? clampAff(raw.aff) : story.start;
   const wait = mapIdList(raw.wait, cardIds, idMap);
   const done = mapIdList(raw.done, cardIds, idMap);
   const asked2 = mapIdList(raw.asked2, askIds, idMap);
@@ -465,8 +466,8 @@ export function exportFile(
         votes: g.votes,
         aff: g.aff,
       })),
-      other: { votes: p.gift.other.votes, aff: p.gift.other.aff },
-      pick: [p.gift.pick[0], p.gift.pick[1]],
+      other: { aff: p.gift.other.aff },
+      pick: [[...p.gift.pick[0]], [...p.gift.pick[1]]],
     };
     file.look = {
       name: p.look.name,
@@ -661,7 +662,7 @@ const parseV2 = (raw: Record<string, unknown>, title: string, kind: 'template' |
     const endIds = new Set(story.cards.filter((c) => c.kind === 'end').map((c) => c.id));
 
     if (isFiniteNum(raw.progress.aff)) {
-      progress.aff = clampInt(raw.progress.aff, 0, 100);
+      progress.aff = clampAff(raw.progress.aff);
     }
     if (Array.isArray(raw.progress.path)) {
       const doneSet = new Set<string>();

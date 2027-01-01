@@ -1,7 +1,8 @@
-import {memo, useEffect, useRef, useState, type PointerEvent as PE} from 'react';
+import {memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as PE} from 'react';
 import {ArrowRight, Bell, Check, CornerDownRight, EyeOff, Flag, Grid2x2, Heart, LocateFixed, Maximize, Minus, PanelRight, Pause, Play, Plus, RotateCcw, Square, TrendingDown, TrendingUp, Undo2} from 'lucide-react';
 import type {Card, Next, Project, Run, VoteRun} from '../../shared/types.ts';
-import {Btn, Dialog, I, Ico, Menu, type Item} from './kit';
+import {clampAff, fmtAff, roundAff} from '../../shared/aff.ts';
+import {Btn, Dialog, I, Ico, Menu, sanitizeDecimalInput, type Item} from './kit';
 import {Stage} from './stage';
 import {bounds, curve, CW, ends, fitTo, high, place, PX, RULE, signed, steps, useCanvas, type P} from './canvas';
 import {act, get, useWorld} from './net';
@@ -15,15 +16,17 @@ function useLeft(v: VoteRun | null) {
 }
 const icon = (c: Card) => c.kind === 'end' ? Heart : c.when === 'rise' ? TrendingUp : TrendingDown;
 const when = (c: Card) => c.when === 'now' ? '走到就直接到' : `${c.when === 'rise' ? '涨到' : '跌到'} ${c.value}`;
-const need = (n: Next) => n.due ? '马上就弹' : n.need > 0 ? `还差 ${n.need}` : '到了';
+const need = (n: Next) => n.due ? '马上就弹' : n.need > 0 ? `还差 ${fmtAff(n.need)}` : '到了';
 /** 条件已经达到、但被收起过所以不会自己弹：条要满着，提醒主播自己点 */
 const full = (n: Next) => n.need > 0 ? n.progress : 1;
 /** 选了这个选项之后会接到哪里 */
 const leads = (p: Project, card: string, option: number) => p.story.wires.filter(w => w.from === card && w.option === option).map(w => p.story.cards.find(c => c.id === w.to)?.title).filter(Boolean).join('、');
 
-export function Live() {
-  const run = useWorld(w => w.run), project = useWorld(w => w.project), sim = useWorld(w => w.links.sim), [clear, setClear] = useState(false), [again, setAgain] = useState(false), [halt, setHalt] = useState(false);
-  return <div className="live page">
+export function Live({goLink, goLog}: {goLink?: () => void; goLog?: () => void} = {}) {
+  const run = useWorld(w => w.run), project = useWorld(w => w.project), sim = useWorld(w => w.links.sim), room = useWorld(w => w.links.room), guiding = useWorld(w => !!w.app.guiding), [clear, setClear] = useState(false), [again, setAgain] = useState(false), [halt, setHalt] = useState(false);
+  const warnLogin = !guiding && !room.login && (room.state === 'on' || room.state === 'retry');
+  return <div className={'live page' + (warnLogin ? ' warned' : '')}>
+    {warnLogin && <div className="ribbon warn live-warn" id="lv-login-warn" role="status"><span>没登录，收不到礼物，弹幕也会漏</span><button type="button" id="lv-go-login" onClick={goLink}>去登录</button></div>}
     <header className="lbar"><b>{project.title}</b><span className={'chip' + (run.on ? ' on' : '')}><i className={'dot' + (run.on ? ' run' : '')}/>{run.on ? '开播中' : '还没开始'}</span>{sim && <span className="chip sim">模拟中</span>}<span className="gap"/>
       <Btn kind="ghost" icon={Undo2} id="lv-undo" disabled={!run.canUndo} onClick={() => act('run.undo', {})}>退回一步</Btn>
       <Btn kind="ghost" icon={RotateCcw} id="lv-again" onClick={() => setAgain(true)}>重来</Btn>
@@ -33,7 +36,7 @@ export function Live() {
       {run.vote ? <VoteBox v={run.vote} project={project}/> : <NextBox run={run} project={project}/>}
     </div>
     <Path run={run} project={project}/>
-    <aside className="rail"><Affection aff={run.aff} project={project}/><Feed/></aside>
+    <aside className="rail"><Affection aff={run.aff} project={project}/><Feed goLog={goLog}/></aside>
     {halt && <Dialog title="正在投票，要停止吗？" text="这次的票不算，选项会从画面上收起。好感和走过的路都留着。" yes="停止" run={() => act('run.stop', {})} close={() => setHalt(false)}/>}
     {again && <Dialog title="从头再来？" text={`好感会回到 ${project.story.start}，走过的路会清空。点错了可以“退回一步”。`} yes="重来" run={() => act('run.restart', {})} close={() => setAgain(false)}/>}
   </div>;
@@ -59,13 +62,14 @@ function VoteBox({v, project}: {v: VoteRun; project: Project}) {
   const left = useLeft(v), c = project.story.cards.find(x => x.id === v.card), sum = Math.max(v.votes[0] + v.votes[1], project.vote.floor, 1), voting = v.phase === 'vote', done = v.phase === 'result';
   if (!c) return <section className="box"/>;
   const say = {ask: '准备', vote: v.paused === 'offline' ? '弹幕断开，先停住' : v.paused ? '暂停了' : '投票中', count: '统计中', choose: v.why === 'tie' ? '平票，请你选一边' : '没人投，请你选一边', result: '选好了'}[v.phase];
-  const meta = v.held > 0 ? `${v.held} 票先记着` : v.phase === 'choose' && v.why === 'none' ? '' : `${v.people} 人`;
+  const meta = v.phase === 'choose' && v.why === 'none' ? '' : `${v.people} 人`;
   const smallText = v.small ? '回到中间' : '缩到旁边';
   return <section className={'box voting' + (v.phase === 'choose' ? ' call' : '')} aria-label="正在投票">
     <header><b>{c.title}</b><span className="st"><i className={'dot ' + (v.paused || v.phase === 'choose' ? 'warn' : done ? 'ok' : 'run')}/>{meta ? `${say} · ${meta}` : say}</span></header>
     {c.options.map((o, i) => { const to = leads(project, c.id, i); return <button type="button" key={i} id={'pick-' + (i + 1)} className={`vote v${i + 1}${done && v.winner === i + 1 ? ' won' : ''}${done && v.winner !== i + 1 ? ' lost' : ''}`} disabled={done} aria-label={`直接选 ${i + 1} 号：${o.text}`} onClick={() => act('run.pick', {side: (i + 1) as 1 | 2})}>
       <s style={{transform: `scaleX(${v.votes[i] / sum})`}}/><i>{i + 1}</i><span>{o.text}<small>{signed(o.delta)}{to && <><I of={ArrowRight} size={12}/>{to}</>}</small></span><u>直接选</u><b>{v.votes[i]}</b></button>; })}
     {c.note && <span className="note"><I of={Bell} size={13}/>{c.note}</span>}
+    {v.later !== 0 && <span className="note later" id="v-later"><I of={Heart} size={13}/>投票后再加好感 {signed(v.later)}</span>}
     <footer><Ico icon={v.paused ? Play : Pause} label={v.paused ? '继续' : '暂停'} id="v-pause" disabled={!voting} on={!!v.paused && voting} onClick={() => act('run.pause', {on: !v.paused})}/><Btn kind="ghost" icon={Plus} id="v-more" aria-label="加时 15 秒" data-tip="加时 15 秒" disabled={!voting && v.phase !== 'count'} onClick={() => act('run.extend', {seconds: 15})}><span>15 秒</span></Btn><Ico icon={EyeOff} label="收起，不算这次" id="v-hide" disabled={done} onClick={() => act('run.hide', {})}/>
       <Btn kind="ghost" icon={PanelRight} id="v-small" aria-label={smallText} data-tip={smallText} aria-pressed={v.small} disabled={!voting && v.phase !== 'ask'} onClick={() => act('run.small', {on: !v.small})}><span>{smallText}</span></Btn>
       <span className="clock"><b>{voting || v.phase === 'ask' ? clock(left) : ''}</b></span>
@@ -103,7 +107,7 @@ function Path({run, project}: {run: Run; project: Project}) {
   };
   return <section className="path" aria-label="实时时间线"><div ref={root} className={'cv live-cv' + (drag?.far ? ' panning' : '')} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => setDrag(null)} onContextMenu={e => { e.preventDefault(); const id = (e.target as Element).closest<HTMLElement>('[data-card]')?.dataset.card; if (id) control(id, {x: e.clientX, y: e.clientY}); }}
     style={{backgroundSize: `${24 * view.k}px ${24 * view.k}px`, backgroundPosition: `${view.x % (24 * view.k)}px ${view.y % (24 * view.k)}px`}}>
-    <div className="now" aria-hidden style={{transform: `translateX(${sx(run.aff)}px)`}}><b>{run.aff}</b></div>
+    <div className="now" aria-hidden style={{transform: `translateX(${sx(run.aff)}px)`}}><b>{fmtAff(run.aff)}</b></div>
     <div className="world" style={{transform: `translate(${view.x}px,${view.y}px) scale(${view.k})`}}>
       <svg className="wires" width="1" height="1" aria-hidden>{story.wires.map(w => { const e = ends(story, w, place), k = wire(w.from, w.option, w.to); return e && <g key={w.id} className={k}><path className="ln" d={curve(...e)}/>{k && <path className="lit" pathLength={k === 'gone' ? 1 : undefined} d={curve(...e)}/>}<circle cx={e[1].x} cy={e[1].y} r="3.5"/></g>; })}</svg>
       {story.cards.map(c => {
@@ -124,15 +128,43 @@ function Path({run, project}: {run: Run; project: Project}) {
 }
 
 function Affection({aff, project}: {aff: number; project: Project}) {
-  const [raw, setRaw] = useState<string | null>(null), leave = () => { const n = parseInt(raw ?? ''); if (raw !== null && Number.isFinite(n) && n !== aff) act('run.aff', {set: Math.max(0, Math.min(100, n))}); setRaw(null); };
-  return <section><h3>好感度</h3><div className="big"><input id="aff" aria-label="好感度，可以直接填" inputMode="numeric" size={3} value={raw ?? aff} onFocus={e => e.currentTarget.select()} onChange={e => setRaw(e.target.value.replace(/\D/g, '').slice(0, 3))} onBlur={leave} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') setRaw(null); }}/><small>/ 100</small></div>
+  const [raw, setRaw] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const caretRef = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caretRef.current !== null && inputRef.current && document.activeElement === inputRef.current) {
+      const pos = Math.min(caretRef.current, inputRef.current.value.length);
+      inputRef.current.setSelectionRange(pos, pos);
+    }
+    caretRef.current = null;
+  }, [raw]);
+  const onChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const t = e.target.value;
+    const pos = e.target.selectionStart;
+    const c = sanitizeDecimalInput(t, 3, false);
+    if (c !== t && pos !== null) {
+      caretRef.current = sanitizeDecimalInput(t.slice(0, pos), 3, false).length;
+    }
+    setRaw(c);
+  };
+  const leave = () => {
+    if (raw !== null) {
+      const n = Number(raw);
+      if (raw !== '' && raw !== '.' && Number.isFinite(n)) {
+        const next = clampAff(n);
+        if (next !== roundAff(aff)) void act('run.aff', {set: next});
+      }
+      setRaw(null);
+    }
+  };
+  return <section><h3>好感度</h3><div className="big"><input ref={inputRef} id="aff" aria-label="好感度，可以直接填" inputMode="decimal" value={raw ?? fmtAff(aff)} onFocus={e => e.currentTarget.select()} onChange={onChange} onBlur={leave} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { setRaw(null); e.currentTarget.blur(); } }}/><small>/ 100</small></div>
     <div className="gauge"><i style={{transform: `scaleX(${aff / 100})`}}/>{project.story.cards.filter(c => c.when !== 'now').map(c => <u key={c.id} className={c.when === 'fall' ? 'k2' : 'k1'} style={{left: c.value + '%'}}/>)}</div>
     <div className="nudge">{[-5, -1, 1, 5].map(n => <Btn key={n} sm id={`aff${n}`} onClick={() => act('run.aff', {add: n})}>{signed(n)}</Btn>)}</div></section>;
 }
-const TAG = {repeat: '重复', held: '先记着', off: '', '': ''};
-const Feed = memo(function Feed() {
+const TAG = {repeat: '重复', off: '', unset: '没设置', '': ''};
+const Feed = memo(function Feed({goLog}: {goLog?: () => void}) {
   const log = useWorld(w => w.log), room = useWorld(w => w.links.room);
-  return <section className="grow"><h3>弹幕和礼物</h3>{(room.state === 'retry' || room.state === 'error') && <p className="warnbar">{room.message}</p>}
-    <ul className="feed">{log.slice(0, 40).map(l => <li key={l.id} className={l.kind === 'gift' ? 'g' : l.kind === 'sys' ? 'sys' : ''}><span>{l.who}</span><b>{l.text}</b>{l.votes > 0 && <em className={'v' + l.side}>+{l.votes} 票</em>}{TAG[l.tag] && <em>{TAG[l.tag]}</em>}{l.aff !== 0 && <em className="a"><Heart size={11} fill="currentColor" strokeWidth={0}/>{signed(l.aff)}</em>}</li>)}
+  return <section className="grow"><h3 className="fh"><span>弹幕和礼物</span><Btn sm kind="ghost" id="lv-log" onClick={goLog}>日志</Btn></h3>{(room.state === 'retry' || room.state === 'error') && <p className="warnbar">{room.message}</p>}
+    <ul className="feed">{log.slice(0, 40).map(l => <li key={l.id} className={l.kind === 'gift' ? 'g' : l.kind === 'sys' ? 'sys' : ''}><span>{l.who}</span><b>{l.text}</b>{l.votes > 0 && <em className={'v' + l.side}>+{l.votes} 票</em>}{l.later !== undefined && <em>投票后<Heart size={11} fill="currentColor" strokeWidth={0}/>{signed(l.later)}</em>}{TAG[l.tag] && <em>{TAG[l.tag]}</em>}{l.aff !== 0 && <em className="a"><Heart size={11} fill="currentColor" strokeWidth={0}/>{signed(l.aff)}</em>}</li>)}
       {!log.length && <li className="none">有人投票或送礼时，会显示在这里</li>}</ul></section>;
 });

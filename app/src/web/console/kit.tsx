@@ -19,14 +19,94 @@ export function Seg<T extends string>({value, set, options, label}: {value: T; s
   return <div className="seg" role="radiogroup" aria-label={label} ref={box}><i style={{width: at.w, transform: `translateX(${at.x}px)`}}/>
     {options.map(([v, t]) => <button type="button" key={v} role="radio" aria-checked={v === value} onClick={() => set(v)}>{t}</button>)}</div>;
 }
-export function Num({value, set, label, min = 0, max = 99999, unit, id}: {value: number; set: (v: number) => void; label: string; min?: number; max?: number; unit?: string; id?: string}) {
-  // 正在打字时先留着原样（例如刚打了一个负号），离开后才整理成合法数字
-  const [raw, setRaw] = useState<string | null>(null), put = (v: number) => set(Math.max(min, Math.min(max, Math.round(v))));
-  const type = (t: string) => { const c = t.replace(/[−－]/g, '-').replace(/[^\d-]/g, ''); setRaw(c); const n = parseInt(c); if (Number.isFinite(n) && n >= min && n <= max) put(n); };
-  const leave = () => { if (raw !== null) { const n = parseInt(raw); put(Number.isFinite(n) ? n : value); setRaw(null); } };
-  return <span className="fld num"><button type="button" aria-label={label + '减 1'} disabled={value <= min} onClick={() => put(value - 1)}><I of={Minus} size={14}/></button>
-    <input id={id} aria-label={label} inputMode="numeric" value={raw ?? String(value).replace('-', '−')} onFocus={e => e.currentTarget.select()} onChange={e => type(e.target.value)} onBlur={leave} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'ArrowUp') { e.preventDefault(); setRaw(null); put(value + 1); } if (e.key === 'ArrowDown') { e.preventDefault(); setRaw(null); put(value - 1); } }}/>{unit && <small>{unit}</small>}
-    <button type="button" aria-label={label + '加 1'} disabled={value >= max} onClick={() => put(value + 1)}><I of={Plus} size={14}/></button></span>;
+export function sanitizeDecimalInput(t: string, decimals: number, allowNeg: boolean): string {
+  const mapped = t.replace(/[−－]/g, '-').replace(/[。．]/g, '.');
+  let out = '';
+  let hasDot = false;
+  let frac = 0;
+  for (let i = 0; i < mapped.length; i += 1) {
+    const ch = mapped[i];
+    if (ch === '-' && allowNeg && out.length === 0) {
+      out += '-';
+    } else if (ch === '.' && decimals > 0 && !hasDot) {
+      hasDot = true;
+      out += '.';
+    } else if (ch >= '0' && ch <= '9') {
+      if (hasDot) {
+        if (frac < decimals) {
+          frac += 1;
+          out += ch;
+        }
+      } else {
+        out += ch;
+      }
+    }
+  }
+  return out;
+}
+
+export function Num({value, set, label, min = 0, max = 99999, unit, id, decimals = 0, step = 1}: {value: number; set: (v: number) => void; label: string; min?: number; max?: number; unit?: string; id?: string; decimals?: number; step?: number}) {
+  // 正在打字时先留着原样（例如刚打负号、“0.”、“-0”、“0.0”），离开后才整理成合法数字
+  const [raw, setRaw] = useState<string | null>(null);
+  const inputRef = useRef<HTMLInputElement>(null);
+  const caretRef = useRef<number | null>(null);
+  const scale = 10 ** decimals;
+  const norm = (v: number) => {
+    const clamped = Math.max(min, Math.min(max, v));
+    const n = Math.round(clamped * scale) / scale;
+    return n === 0 ? 0 : n;
+  };
+  const put = (v: number) => set(norm(v));
+  const stepBy = (dir: 1 | -1) => {
+    const next = (Math.round(value * scale) + dir * Math.round(step * scale)) / scale;
+    put(next);
+  };
+  const shown = String(norm(value)).replace('-', '−');
+  useLayoutEffect(() => {
+    if (caretRef.current !== null && inputRef.current && document.activeElement === inputRef.current) {
+      const pos = Math.min(caretRef.current, inputRef.current.value.length);
+      inputRef.current.setSelectionRange(pos, pos);
+    }
+    caretRef.current = null;
+  }, [raw]);
+  const type = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const t = e.target.value;
+    const pos = e.target.selectionStart;
+    if (decimals === 0) {
+      const c = t.replace(/[−－]/g, '-').replace(/[^\d-]/g, '');
+      setRaw(c);
+      const n = parseInt(c, 10);
+      if (Number.isFinite(n) && n >= min && n <= max) put(n);
+      return;
+    }
+    const c = sanitizeDecimalInput(t, decimals, min < 0);
+    if (c !== t && pos !== null) {
+      caretRef.current = sanitizeDecimalInput(t.slice(0, pos), decimals, min < 0).length;
+    }
+    setRaw(c);
+    if (c !== '' && c !== '-' && c !== '.' && c !== '-.') {
+      const n = Number(c);
+      if (Number.isFinite(n) && n >= min && n <= max) {
+        const next = norm(n);
+        if (next !== value) set(next);
+      }
+    }
+  };
+  const leave = () => {
+    if (raw !== null) {
+      const n = decimals > 0 ? Number(raw) : parseInt(raw, 10);
+      const valid = raw !== '' && raw !== '-' && raw !== '.' && raw !== '-.' && Number.isFinite(n);
+      if (valid) {
+        const next = norm(n);
+        if (next !== value) set(next);
+      }
+      setRaw(null);
+    }
+  };
+  const stepText = String(step);
+  return <span className={'fld num' + (decimals > 0 ? ' dec' : '')}><button type="button" aria-label={`${label}减 ${stepText}`} disabled={value <= min} onClick={() => { setRaw(null); stepBy(-1); }}><I of={Minus} size={14}/></button>
+    <input ref={inputRef} id={id} aria-label={label} inputMode={decimals > 0 ? 'decimal' : 'numeric'} value={raw ?? shown} onFocus={e => e.currentTarget.select()} onChange={type} onBlur={leave} onKeyDown={e => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'ArrowUp') { e.preventDefault(); setRaw(null); stepBy(1); } if (e.key === 'ArrowDown') { e.preventDefault(); setRaw(null); stepBy(-1); } }}/>{unit && <small>{unit}</small>}
+    <button type="button" aria-label={`${label}加 ${stepText}`} disabled={value >= max} onClick={() => { setRaw(null); stepBy(1); }}><I of={Plus} size={14}/></button></span>;
 }
 export const Text = ({value, set, label, max, hint, id, onEnter, auto}: {value: string; set: (v: string) => void; label: string; max?: number; hint?: string; id?: string; onEnter?: () => void; auto?: boolean}) =>
   <span className="fld"><input id={id} aria-label={label} value={value} maxLength={max} placeholder={hint} autoFocus={auto} onChange={e => set(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) onEnter?.(); }}/></span>;

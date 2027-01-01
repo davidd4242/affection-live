@@ -1,6 +1,7 @@
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {Grid2x2, ImagePlus, Play, X} from 'lucide-react';
-import type {GiftSet, Look as L, OverlayGift, OverlayState} from '../../shared/types.ts';
+import type {Look as L, OverlayGifts, OverlayState} from '../../shared/types.ts';
+import {sideGifts} from '../../shared/gift.ts';
 import {LIMITS, TIMING} from '../../shared/defaults.ts';
 import type {Overlay} from '../overlay/render.ts';
 import {Btn, Ico, Range, Row, Seg, Switch, Text, toast} from './kit';
@@ -15,13 +16,10 @@ const BARS: [string, string][] = [['粉棕', '#d4aba6'], ['樱粉', '#e3a3b5'], 
 
 const load = (file: File) => new Promise<HTMLImageElement>((ok, no) => { const im = new Image(); im.onload = () => ok(im); im.onerror = () => { URL.revokeObjectURL(im.src); no(new Error('这张图片打不开，请换一张')); }; im.src = URL.createObjectURL(file); });
 
-/** 和引擎里同一个规则：选了、还在表里、算票才显示 */
-const sent = (g: GiftSet) => g.pick.map(id => { const r = g.votes && g.table.find(x => x.id === id && x.votes > 0); return r ? {name: r.name, icon: r.icon} : null; }) as [OverlayGift | null, OverlayGift | null];
-
 export function LookPage() {
   const project = useWorld(w => w.project), look = project.look, set = (p: Partial<L>) => edit({look: {...get().project.look, ...p}});
   const [vote, setVote] = useState<OverlayState['vote']>(null), [ending, setEnding] = useState(''), [aff, setAff] = useState(56), [clear, setClear] = useState(false), [crop, setCrop] = useState<HTMLImageElement | null>(null), view = useRef<Overlay | null>(null), timers = useRef<number[]>([]), pick = useRef<HTMLInputElement>(null);
-  const first = project.story.cards.find(c => c.kind === 'ask'), q = {question: first?.title || '今晚想去哪里？', options: [first?.options[0].text || '去看烟花', first?.options[1].text || '在家看电影'] as [string, string], chat: project.vote.danmaku, gifts: sent(project.gift)};
+  const first = project.story.cards.find(c => c.kind === 'ask'), q = {question: first?.title || '今晚想去哪里？', options: [first?.options[0].text || '去看烟花', first?.options[1].text || '在家看电影'] as [string, string], chat: project.vote.danmaku, gifts: [sideGifts(project.gift, 1), sideGifts(project.gift, 2)] as [OverlayGifts, OverlayGifts]};
   const still = () => ({...q, phase: 'vote' as const, votes: [18, 11] as [number, number], left: 42_000, total: 60_000, running: false, at: 0, paused: '' as const, winner: 0 as const, small: false});
   useEffect(() => { setVote(still()); return () => timers.current.forEach(clearTimeout); }, [project.id]);
   const demo = useMemo<OverlayState>(() => ({look, aff, floor: project.vote.floor, vote: vote && {...vote, ...q}, ending}), [look, aff, vote, ending, project.vote, project.gift, q.question, ...q.options]);

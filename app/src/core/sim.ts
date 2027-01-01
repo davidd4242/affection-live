@@ -201,14 +201,6 @@ export function createSim(options: SimOptions): Sim {
 
     gift(giftId: string, count: number): void {
       const viewer = nextManualViewer();
-      // 手动送礼前先投 1 号，确保礼物票能立刻生效而不是暂存
-      options.onEvent({
-        kind: 'chat',
-        uid: viewer.uid,
-        name: viewer.name,
-        text: '1',
-        sim: true,
-      });
       const rule = options.getGifts().find((g) => g.id === giftId);
       options.onEvent({
         kind: 'gift',

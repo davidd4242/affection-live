@@ -1,6 +1,7 @@
 import {useEffect, useRef, useState, type PointerEvent as PE} from 'react';
 import {Bell, CircleHelp, Copy, Flag, Hand, Heart, Lock, LockOpen, Map as MapIcon, Maximize, Minus, MousePointer2, Plus, Redo2, RotateCcw, Scissors, Trash2, TrendingDown, TrendingUp, Undo2, X as Cross} from 'lucide-react';
 import type {Card, Option, Story, Wire} from '../../shared/types.ts';
+import {fmtAff} from '../../shared/aff.ts';
 import {LIMITS} from '../../shared/defaults.ts';
 import {Btn, Dialog, I, Ico, Menu, Num, Range, Seg, Switch, Text, toast, type Item} from './kit';
 import {Glass} from './glass';
@@ -144,7 +145,7 @@ export function Timeline() {
   return <div ref={root} className={'cv' + (drag?.k === 'pan' ? ' panning' : hand || space || locked ? ' hand' : '') + (drag ? ' busy' : '') + (locked ? ' locked' : '')} tabIndex={-1} aria-label="时间线画布"
     onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onContextMenu={context} onDoubleClick={twice}
     style={{backgroundSize: `${gap}px ${gap}px`, backgroundPosition: `${view.x % gap}px ${view.y % gap}px`}}>
-    <div className="now" aria-hidden style={{transform: `translateX(${sx(run.aff)}px)`}}><b>{run.aff}</b></div>
+    <div className="now" aria-hidden style={{transform: `translateX(${sx(run.aff)}px)`}}><b>{fmtAff(run.aff)}</b></div>
     <div className="world" style={{transform: `translate(${view.x}px,${view.y}px) scale(${view.k})`}}>
       <svg className="wires" width="1" height="1" aria-hidden>
         {story.wires.map(w => { const e = endsOf(story, w, at); return e && <g key={w.id} data-wire={w.id} className={(hot === w.id ? 'hot ' : '') + (sel.includes(w.from) || sel.includes(w.to) ? 'near' : '')}>

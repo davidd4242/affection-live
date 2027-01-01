@@ -459,8 +459,9 @@ export const createStore = (
         if (!projects.has(fileId)) continue;
         try {
           const info = await stat(join(backupDir, entry.name));
-          if (info.mtimeMs <= currentTime) {
-            lastBackup.set(fileId, info.mtimeMs);
+          const mtime = Math.floor(info.mtimeMs);
+          if (mtime <= currentTime) {
+            lastBackup.set(fileId, mtime);
           }
         } catch {
           // 忽略无法读取的备份元信息
